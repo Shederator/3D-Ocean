@@ -1,11 +1,13 @@
 // ============================================================================
 // VARUNA — Ocean current visualization suite
-//   · PARTICLES    : thousands of subtle flowing tracers advected through the
-//                    model velocity field. Density (rejection-sampled), speed
-//                    and trail length all respond to local current magnitude.
+//   · PARTICLES    : calm flowing tracers drawn as flat "pencil stroke"
+//                    ribbons — thick at the head, tapering to a point at the
+//                    tail. Density, speed and stroke length respond to the
+//                    local current magnitude.
 //   · STREAMLINES  : RK2-integrated field lines with animated direction pulses.
-//   · VECTORS      : instanced arrow glyphs on a regular grid, scaled &
-//                    colored by magnitude.
+//   · VECTORS      : flat 2D dart glyphs on a regular grid, scaled & colored
+//                    by magnitude, with a dark underlay for contrast.
+// One shared speed ramp (soft cyan → aqua → warm cream) unifies all layers.
 // All three layers are independently toggleable and depth/time aware.
 // ============================================================================
 import * as THREE from 'three';
@@ -13,23 +15,34 @@ import { DOMAIN, currentF, toWorld } from './ocean-model.js';
 import { Bathy } from './bathy.js';
 import { Scene } from './scene.js';
 
-const MAX_N = 5200;      // particle pool
-const TRAIL = 22;        // max trail nodes per particle
+const MAX_N = 2400;      // particle pool (kept intentionally sparse)
+const TRAIL = 16;        // trail nodes per particle
 
-// shared professional speed ramp: deep teal → aqua → warm white
+// ---------------------------------------------------------------------------
+// UNIFIED SPEED RAMP — used by every current layer (JS + GLSL twins)
+//   soft cyan → bright aqua → warm cream
+// ---------------------------------------------------------------------------
 function speedColor(sp, out) {
   const t = Math.min(1, sp / 1.25);
   let r, g, b;
   if (t < 0.5) {
     const k = t / 0.5;
-    r = 0.10 + 0.25 * k; g = 0.45 + 0.40 * k; b = 0.62 + 0.33 * k;
+    r = 0.32 + 0.30 * k; g = 0.74 + 0.20 * k; b = 0.87 + 0.13 * k;
   } else {
     const k = (t - 0.5) / 0.5;
-    r = 0.35 + 0.63 * k; g = 0.85 + 0.12 * k; b = 0.95 - 0.11 * k;
+    r = 0.62 + 0.38 * k; g = 0.94 + 0.01 * k; b = 1.00 - 0.22 * k;
   }
   out[0] = r; out[1] = g; out[2] = b;
   return out;
 }
+const RAMP_GLSL = `
+  vec3 ramp(float t){
+    t = clamp(t, 0.0, 1.0);
+    vec3 lo = vec3(0.32, 0.74, 0.87);
+    vec3 md = vec3(0.62, 0.94, 1.00);
+    vec3 hi = vec3(1.00, 0.95, 0.78);
+    return t < 0.5 ? mix(lo, md, t*2.0) : mix(md, hi, t*2.0-1.0);
+  }`;
 
 export const Particles = {
   group: null,
@@ -41,7 +54,7 @@ export const Particles = {
 
   // ---- particle buffers ----
   pos: null, age: null, life: null, spd: null, trails: null,
-  trailMesh: null, headMesh: null,
+  trailMesh: null,
 
   // ---- streamlines ----
   streamMesh: null, _streamDirty: true,
@@ -54,11 +67,14 @@ export const Particles = {
     this.initParticles();
     this.initStreamlines();
     this.initVectors();
+    this.setDensity(this.density);
     this.applyVisibility();
   },
 
   // ==========================================================================
-  // 1 · PARTICLES
+  // 1 · PARTICLES — flat tapered "pencil stroke" ribbons
+  //     Each stroke is a thin triangle-strip lying on the depth plane:
+  //     full width at the moving head, narrowing to a point at the tail.
   // ==========================================================================
   initParticles() {
     this.pos = new Float32Array(MAX_N * 2);
@@ -68,77 +84,53 @@ export const Particles = {
     this.trails = new Float32Array(MAX_N * TRAIL * 3);
     for (let i = 0; i < MAX_N; i++) this.respawn(i, true);
 
-    // trail line segments
-    const segCount = MAX_N * (TRAIL - 1);
+    // ribbon geometry: 2 verts per trail node, quads between node pairs
+    const vCount = MAX_N * TRAIL * 2;
     const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(segCount * 2 * 3), 3).setUsage(THREE.DynamicDrawUsage));
-    geo.setAttribute('aAlpha', new THREE.BufferAttribute(new Float32Array(segCount * 2), 1).setUsage(THREE.DynamicDrawUsage));
-    geo.setAttribute('aSpeed', new THREE.BufferAttribute(new Float32Array(segCount * 2), 1).setUsage(THREE.DynamicDrawUsage));
+    geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(vCount * 3), 3).setUsage(THREE.DynamicDrawUsage));
+    geo.setAttribute('aAlpha', new THREE.BufferAttribute(new Float32Array(vCount), 1).setUsage(THREE.DynamicDrawUsage));
+    geo.setAttribute('aSpeed', new THREE.BufferAttribute(new Float32Array(vCount), 1).setUsage(THREE.DynamicDrawUsage));
+    // static side attribute (±1 across the stroke → soft edge falloff)
+    const side = new Float32Array(vCount);
+    for (let v = 0; v < vCount; v += 2) { side[v] = 1; side[v + 1] = -1; }
+    geo.setAttribute('aSide', new THREE.BufferAttribute(side, 1));
+    // static index buffer
+    const idx = new Uint32Array(MAX_N * (TRAIL - 1) * 6);
+    let w = 0;
+    for (let i = 0; i < MAX_N; i++) {
+      for (let k = 0; k < TRAIL - 1; k++) {
+        const v0 = (i * TRAIL + k) * 2;
+        idx[w++] = v0;     idx[w++] = v0 + 2; idx[w++] = v0 + 1;
+        idx[w++] = v0 + 1; idx[w++] = v0 + 2; idx[w++] = v0 + 3;
+      }
+    }
+    geo.setIndex(new THREE.BufferAttribute(idx, 1));
+
     const mat = new THREE.ShaderMaterial({
-      transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+      transparent: true, depthWrite: false, side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
       uniforms: { uOpacity: { value: 0.55 } },
       vertexShader: `
-        attribute float aAlpha; attribute float aSpeed;
-        varying float vA; varying float vS;
-        void main(){ vA = aAlpha; vS = aSpeed;
+        attribute float aAlpha; attribute float aSpeed; attribute float aSide;
+        varying float vA; varying float vS; varying float vSide;
+        void main(){ vA = aAlpha; vS = aSpeed; vSide = aSide;
           gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
       fragmentShader: `
-        varying float vA; varying float vS; uniform float uOpacity;
-        vec3 ramp(float t){
-          t = clamp(t, 0.0, 1.0);
-          vec3 lo = vec3(0.10, 0.45, 0.62);
-          vec3 md = vec3(0.35, 0.85, 0.95);
-          vec3 hi = vec3(0.98, 0.97, 0.84);
-          return t < 0.5 ? mix(lo, md, t*2.0) : mix(md, hi, t*2.0-1.0);
-        }
+        varying float vA; varying float vS; varying float vSide;
+        uniform float uOpacity;
+        ${RAMP_GLSL}
         void main(){
-          vec3 col = ramp(vS/1.25);
-          gl_FragColor = vec4(col, vA * uOpacity);
+          // soft brush edge across the stroke
+          float edge = 1.0 - smoothstep(0.35, 1.0, abs(vSide));
+          float a = vA * uOpacity * edge;
+          if (a < 0.004) discard;
+          gl_FragColor = vec4(ramp(vS/1.25), a);
         }`
     });
-    this.trailMesh = new THREE.LineSegments(geo, mat);
+    this.trailMesh = new THREE.Mesh(geo, mat);
     this.trailMesh.frustumCulled = false;
     this.trailMesh.renderOrder = 30;
     this.group.add(this.trailMesh);
-
-    // bright particle heads (points)
-    const hGeo = new THREE.BufferGeometry();
-    hGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(MAX_N * 3), 3).setUsage(THREE.DynamicDrawUsage));
-    hGeo.setAttribute('aAlpha', new THREE.BufferAttribute(new Float32Array(MAX_N), 1).setUsage(THREE.DynamicDrawUsage));
-    hGeo.setAttribute('aSpeed', new THREE.BufferAttribute(new Float32Array(MAX_N), 1).setUsage(THREE.DynamicDrawUsage));
-    const hMat = new THREE.ShaderMaterial({
-      transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
-      uniforms: { uOpacity: { value: 0.8 } },
-      vertexShader: `
-        attribute float aAlpha; attribute float aSpeed;
-        varying float vA; varying float vS;
-        void main(){
-          vA = aAlpha; vS = aSpeed;
-          vec4 mv = modelViewMatrix * vec4(position, 1.0);
-          gl_PointSize = clamp((1.4 + aSpeed*2.2) * 130.0 / -mv.z, 1.0, 5.0);
-          gl_Position = projectionMatrix * mv;
-        }`,
-      fragmentShader: `
-        varying float vA; varying float vS; uniform float uOpacity;
-        vec3 ramp(float t){
-          t = clamp(t, 0.0, 1.0);
-          vec3 lo = vec3(0.10, 0.45, 0.62);
-          vec3 md = vec3(0.35, 0.85, 0.95);
-          vec3 hi = vec3(0.98, 0.97, 0.84);
-          return t < 0.5 ? mix(lo, md, t*2.0) : mix(md, hi, t*2.0-1.0);
-        }
-        void main(){
-          vec2 d = gl_PointCoord - 0.5;
-          float r2 = dot(d, d);
-          if (r2 > 0.25) discard;
-          float soft = smoothstep(0.25, 0.02, r2);
-          gl_FragColor = vec4(ramp(vS/1.25), vA * uOpacity * soft);
-        }`
-    });
-    this.headMesh = new THREE.Points(hGeo, hMat);
-    this.headMesh.frustumCulled = false;
-    this.headMesh.renderOrder = 31;
-    this.group.add(this.headMesh);
   },
 
   /** Magnitude-biased respawn: particles concentrate where currents are strong. */
@@ -151,7 +143,7 @@ export const Particles = {
       const [u, v] = currentF(lon, lat, this.depth, this.tn);
       const sp = Math.sqrt(u * u + v * v);
       // rejection sampling on |u| → particle DENSITY responds to magnitude
-      const p = 0.10 + 0.90 * Math.pow(Math.min(1, sp / 0.85), 1.25);
+      const p = 0.08 + 0.92 * Math.pow(Math.min(1, sp / 0.9), 1.4);
       ok = Math.random() < p;
     }
     this.pos[i * 2] = lon; this.pos[i * 2 + 1] = lat;
@@ -168,7 +160,7 @@ export const Particles = {
 
   updateParticles(dt) {
     const y = -(this.depth / 1000) * Scene.ve;
-    const adv = dt * 1.35 * this.speedScale;
+    const adv = dt * 1.5 * this.speedScale;
     const N = this.activeN;
     for (let i = 0; i < N; i++) {
       let lon = this.pos[i * 2], lat = this.pos[i * 2 + 1];
@@ -194,42 +186,47 @@ export const Particles = {
       this.trails[base] = x; this.trails[base + 1] = y; this.trails[base + 2] = z;
     }
 
-    // ---- write GPU buffers ----
-    const tg = this.trailMesh.geometry;
-    const P = tg.attributes.position.array, A = tg.attributes.aAlpha.array, S = tg.attributes.aSpeed.array;
-    const hg = this.headMesh.geometry;
-    const HP = hg.attributes.position.array, HA = hg.attributes.aAlpha.array, HS = hg.attributes.aSpeed.array;
-    let w = 0, wa = 0;
+    // ---- build pencil-stroke ribbons ----
+    const g = this.trailMesh.geometry;
+    const P = g.attributes.position.array;
+    const A = g.attributes.aAlpha.array;
+    const S = g.attributes.aSpeed.array;
     for (let i = 0; i < MAX_N; i++) {
       const on = i < N;
       const sp = this.spd[i];
-      // TRAIL LENGTH responds to magnitude: slow water = short whisper,
-      // jets = long comet tails
-      const effLen = on ? 4 + (TRAIL - 4) * Math.min(1, sp / 1.05) : 0;
+      // STROKE LENGTH responds to magnitude: slow water = short dab,
+      // jets = long confident strokes
+      const effLen = 4 + (TRAIL - 4) * Math.min(1, sp / 1.0);
       const fadeIn = Math.min(1, this.age[i] * 2.0);
       const fadeOut = Math.min(1, (this.life[i] - this.age[i]) * 1.5);
       const vis = on ? fadeIn * Math.max(0, fadeOut) : 0;
+      // stroke width responds gently to magnitude
+      const headW = 0.016 + 0.050 * Math.min(1, sp / 1.0);
       const base = i * TRAIL * 3;
-      for (let k = 0; k < TRAIL - 1; k++) {
-        const o0 = base + k * 3, o1 = o0 + 3;
-        P[w] = this.trails[o0]; P[w + 1] = this.trails[o0 + 1]; P[w + 2] = this.trails[o0 + 2];
-        P[w + 3] = this.trails[o1]; P[w + 4] = this.trails[o1 + 1]; P[w + 5] = this.trails[o1 + 2];
-        w += 6;
-        const a0 = Math.max(0, 1 - k / effLen) * vis;
-        const a1 = Math.max(0, 1 - (k + 1) / effLen) * vis;
-        A[wa] = a0 * a0; A[wa + 1] = a1 * a1;   // quadratic falloff = softer tail
-        S[wa] = sp; S[wa + 1] = sp;
-        wa += 2;
+      let px = 0, pz = 1;                      // perpendicular fallback
+      for (let k = 0; k < TRAIL; k++) {
+        const o = base + k * 3;
+        const cx = this.trails[o], cy = this.trails[o + 1], cz = this.trails[o + 2];
+        // motion direction: from the next-older node toward this node
+        const o2 = base + Math.min(k + 1, TRAIL - 1) * 3;
+        const dx = cx - this.trails[o2], dz = cz - this.trails[o2 + 2];
+        const dl = Math.sqrt(dx * dx + dz * dz);
+        if (dl > 1e-6) { px = -dz / dl; pz = dx / dl; }
+        // taper: full width at head (k=0) → point at tail
+        const taper = Math.max(0, 1 - k / effLen);
+        const hw = headW * Math.pow(taper, 0.6);
+        const a = vis * (0.30 + 0.70 * taper);
+        const vb = (i * TRAIL + k) * 2;
+        const w = vb * 3;
+        P[w]     = cx + px * hw; P[w + 1] = cy; P[w + 2] = cz + pz * hw;
+        P[w + 3] = cx - px * hw; P[w + 4] = cy; P[w + 5] = cz - pz * hw;
+        A[vb] = a; A[vb + 1] = a;
+        S[vb] = sp; S[vb + 1] = sp;
       }
-      HP[i * 3] = this.trails[base]; HP[i * 3 + 1] = this.trails[base + 1]; HP[i * 3 + 2] = this.trails[base + 2];
-      HA[i] = vis; HS[i] = sp;
     }
-    tg.attributes.position.needsUpdate = true;
-    tg.attributes.aAlpha.needsUpdate = true;
-    tg.attributes.aSpeed.needsUpdate = true;
-    hg.attributes.position.needsUpdate = true;
-    hg.attributes.aAlpha.needsUpdate = true;
-    hg.attributes.aSpeed.needsUpdate = true;
+    g.attributes.position.needsUpdate = true;
+    g.attributes.aAlpha.needsUpdate = true;
+    g.attributes.aSpeed.needsUpdate = true;
   },
 
   // ==========================================================================
@@ -248,13 +245,7 @@ export const Particles = {
       fragmentShader: `
         varying float vArc; varying float vS; varying float vPh;
         uniform float uTime; uniform float uOpacity;
-        vec3 ramp(float t){
-          t = clamp(t, 0.0, 1.0);
-          vec3 lo = vec3(0.10, 0.45, 0.62);
-          vec3 md = vec3(0.35, 0.85, 0.95);
-          vec3 hi = vec3(0.98, 0.97, 0.84);
-          return t < 0.5 ? mix(lo, md, t*2.0) : mix(md, hi, t*2.0-1.0);
-        }
+        ${RAMP_GLSL}
         void main(){
           vec3 col = ramp(vS/1.25);
           // animated pulse travelling along the line = direction cue
@@ -262,7 +253,7 @@ export const Particles = {
           float pulse = smoothstep(0.75, 0.98, ph) * (1.0 - smoothstep(0.98, 1.0, ph));
           // ends fade so lines don't terminate abruptly
           float endFade = smoothstep(0.0, 0.07, vArc) * smoothstep(1.0, 0.93, vArc);
-          float a = (0.20 + 0.55 * pulse) * endFade * uOpacity;
+          float a = (0.16 + 0.50 * pulse) * endFade * uOpacity;
           gl_FragColor = vec4(col, a);
         }`
     });
@@ -276,7 +267,7 @@ export const Particles = {
     const d = this.depth, tn = this.tn;
     const y = -(d / 1000) * Scene.ve;
     const positions = [], arcs = [], speeds = [], phases = [];
-    const NX = 24, NY = 19;
+    const NX = 22, NY = 17;
     const h = 0.22;               // integration step (deg)
     const maxSteps = 110;
     for (let j = 0; j < NY; j++) {
@@ -329,21 +320,20 @@ export const Particles = {
   },
 
   // ==========================================================================
-  // 3 · VECTORS — instanced arrow glyphs on a regular grid
+  // 3 · VECTORS — flat 2D dart glyphs lying on the slice plane.
+  //     Each instance carries a bright ramp-colored dart plus a slightly
+  //     larger dark underlay baked into the same geometry (vertex colors),
+  //     so glyphs stay legible over any background.
   // ==========================================================================
   initVectors() {
-    // arrow pointing +X, unit length: shaft (75%) + head (25%)
-    const shaft = new THREE.CylinderGeometry(0.022, 0.022, 0.72, 5);
-    shaft.rotateZ(-Math.PI / 2);
-    shaft.translate(0.36, 0, 0);
-    const head = new THREE.ConeGeometry(0.075, 0.28, 7);
-    head.rotateZ(-Math.PI / 2);
-    head.translate(0.86, 0, 0);
-    const arrowGeo = mergeGeoms([shaft, head]);
-    const NXv = 27, NYv = 21;
+    const geo = buildDartGeometry();
+    const NXv = 24, NYv = 18;
     this._vecGrid = { NXv, NYv };
-    const mat = new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.85, depthWrite: false });
-    this.vecMesh = new THREE.InstancedMesh(arrowGeo, mat, NXv * NYv);
+    const mat = new THREE.MeshBasicMaterial({
+      vertexColors: true, transparent: true, opacity: 0.95,
+      side: THREE.DoubleSide, depthWrite: false
+    });
+    this.vecMesh = new THREE.InstancedMesh(geo, mat, NXv * NYv);
     this.vecMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.vecMesh.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(NXv * NYv * 3), 3);
     this.vecMesh.frustumCulled = false;
@@ -368,10 +358,12 @@ export const Particles = {
         const sp = Math.sqrt(u * u + v * v);
         if (sp < 0.03) continue;
         const [x, z] = toWorld(lon, lat);
-        p.set(x, y, z);
+        // tiny lift avoids z-fighting with the field slice plane
+        p.set(x, y + 0.035, z);
         q.setFromAxisAngle(up, Math.atan2(v, u));
-        const len = 0.55 + 2.0 * Math.min(1, sp / 1.1);
-        s.set(len, Math.min(1.6, 0.8 + sp * 0.7), Math.min(1.6, 0.8 + sp * 0.7));
+        const len = 0.55 + 1.85 * Math.min(1, sp / 1.1);
+        const wid = 0.70 + 0.45 * Math.min(1, sp / 1.1);
+        s.set(len, 1, wid);
         m.compose(p, q, s);
         this.vecMesh.setMatrixAt(n, m);
         speedColor(sp, c);
@@ -400,12 +392,11 @@ export const Particles = {
     this._streamDirty = true; this._vecDirty = true;
   },
 
-  /** density slider 0..1 → particle count + trail brightness */
+  /** density slider 0..1 → particle count + stroke brightness */
   setDensity(f) {
     this.density = f;
-    this.activeN = Math.round(MAX_N * (0.12 + 0.88 * f));
-    this.trailMesh.material.uniforms.uOpacity.value = 0.30 + f * 0.45;
-    this.headMesh.material.uniforms.uOpacity.value = 0.55 + f * 0.40;
+    this.activeN = Math.round(MAX_N * (0.15 + 0.85 * f));
+    this.trailMesh.material.uniforms.uOpacity.value = 0.34 + f * 0.36;
     this.speedScale = 0.55 + f * 0.75;
   },
 
@@ -418,7 +409,6 @@ export const Particles = {
 
   applyVisibility() {
     this.trailMesh.visible = this.showParticles;
-    this.headMesh.visible = this.showParticles;
     this.streamMesh.visible = this.showStreamlines;
     this.vecMesh.visible = this.showVectors;
   },
@@ -438,25 +428,35 @@ export const Particles = {
   }
 };
 
-// minimal geometry merge (avoids importing BufferGeometryUtils)
-function mergeGeoms(geoms) {
-  let vCount = 0, iCount = 0;
-  for (const g of geoms) { vCount += g.attributes.position.count; iCount += g.index.count; }
-  const pos = new Float32Array(vCount * 3);
-  const norm = new Float32Array(vCount * 3);
-  const idx = new Uint16Array(iCount);
-  let vo = 0, io = 0;
-  for (const g of geoms) {
-    pos.set(g.attributes.position.array, vo * 3);
-    norm.set(g.attributes.normal.array, vo * 3);
-    const gi = g.index.array;
-    for (let k = 0; k < gi.length; k++) idx[io + k] = gi[k] + vo;
-    vo += g.attributes.position.count;
-    io += gi.length;
+// ---------------------------------------------------------------------------
+// Flat dart glyph (XZ plane, points +X, unit length).
+// Two layers in one geometry:
+//   · dark underlay dart (slightly larger, below)  → contrast on any background
+//   · bright dart (vertex color white → tinted by instance ramp color, above)
+// ---------------------------------------------------------------------------
+function buildDartGeometry() {
+  // dart outline: tip / back-left / notch / back-right
+  const bright = { tip: [1.00, 0], bl: [0.00, 0.155], notch: [0.21, 0], br: [0.00, -0.155], y: 0.006, col: [1, 1, 1] };
+  const shadow = { tip: [1.055, 0], bl: [-0.045, 0.205], notch: [0.175, 0], br: [-0.045, -0.205], y: -0.006, col: [0.05, 0.09, 0.14] };
+  const pos = [], col = [], idx = [];
+  let vo = 0;
+  for (const L of [shadow, bright]) {
+    pos.push(
+      L.tip[0], L.y, L.tip[1],
+      L.bl[0], L.y, L.bl[1],
+      L.notch[0], L.y, L.notch[1],
+      L.br[0], L.y, L.br[1]
+    );
+    for (let k = 0; k < 4; k++) col.push(L.col[0], L.col[1], L.col[2]);
+    idx.push(vo, vo + 1, vo + 2, vo, vo + 2, vo + 3);
+    vo += 4;
   }
-  const out = new THREE.BufferGeometry();
-  out.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-  out.setAttribute('normal', new THREE.BufferAttribute(norm, 3));
-  out.setIndex(new THREE.BufferAttribute(idx, 1));
-  return out;
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  const norm = new Float32Array(pos.length);
+  for (let k = 1; k < norm.length; k += 3) norm[k] = 1;
+  geo.setAttribute('normal', new THREE.BufferAttribute(norm, 3));
+  geo.setIndex(idx);
+  return geo;
 }

@@ -110,12 +110,12 @@ export function buildUI(state, actions) {
       <div class="sec">
         <div class="sec-title"><i class="fa-solid fa-wind"></i> Ocean Currents <span class="sec-right">model u,v</span></div>
         <div class="tog-list" id="cur-toggles">
-          <div class="tog on" data-layer="particles"><span class="tog-ic"><i class="fa-solid fa-braille" style="color:#38bdf8"></i></span><span class="tog-name">Flow particles</span><span class="tog-count">advected</span><span class="tswitch"></span></div>
-          <div class="tog" data-layer="streamlines"><span class="tog-ic"><i class="fa-solid fa-bezier-curve" style="color:#5eead4"></i></span><span class="tog-name">Streamlines</span><span class="tog-count">RK2 field lines</span><span class="tswitch"></span></div>
-          <div class="tog" data-layer="vectors"><span class="tog-ic"><i class="fa-solid fa-arrow-right-long" style="color:#a5b4fc"></i></span><span class="tog-name">Vector arrows</span><span class="tog-count">gridded</span><span class="tswitch"></span></div>
+          <div class="tog on" data-layer="particles"><span class="tog-ic"><i class="fa-solid fa-braille" style="color:#7dd9e8"></i></span><span class="tog-name">Flow particles</span><span class="tog-count">advected</span><span class="tswitch"></span></div>
+          <div class="tog" data-layer="streamlines"><span class="tog-ic"><i class="fa-solid fa-bezier-curve" style="color:#9ef0ff"></i></span><span class="tog-name">Streamlines</span><span class="tog-count">RK2 field lines</span><span class="tswitch"></span></div>
+          <div class="tog" data-layer="vectors"><span class="tog-ic"><i class="fa-solid fa-arrow-right-long" style="color:#ffe9b8"></i></span><span class="tog-name">Vector arrows</span><span class="tog-count">gridded</span><span class="tswitch"></span></div>
         </div>
         <div class="ctl-row" style="margin-top:8px">
-          <div class="ctl-head"><span class="ctl-label">Particle density</span><span class="ctl-val" id="pt-val">3.5k</span></div>
+          <div class="ctl-head"><span class="ctl-label">Particle density</span><span class="ctl-val" id="pt-val">1.7k</span></div>
           <input type="range" id="pt-slider" min="0" max="100" value="65" />
         </div>
       </div>
