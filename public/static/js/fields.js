@@ -206,14 +206,19 @@ export const Fields = {
 
   // -------------------------------------------------------------- isosurface
   buildIsosurface(varId, isoValue, tn) {
-    // marching cubes on analytic field — modest grid, meters depth axis warped
-    const NX = 76, NY = 30, NZ = 60;
+    // marching cubes on analytic field — depth axis warped (finer near surface)
+    const NX = 92, NY = 34, NZ = 72;
     const vari = VAR_INDEX[varId];
     const variable = VARIABLES[vari];
     const depths = [];
     for (let k = 0; k < NY; k++) depths.push(2 + 5498 * Math.pow(k / (NY - 1), 2.0));
     const lon0 = DOMAIN.lon0, lat0 = DOMAIN.lat0;
     const dLon = (DOMAIN.lon1 - lon0) / (NX - 1), dLat = (DOMAIN.lat1 - lat0) / (NZ - 1);
+    // Land / sub-seafloor samples get a sentinel on the "below iso" side of the
+    // field so the surface CLOSES smoothly against coasts and topography
+    // instead of leaving jagged cube-sized holes.
+    const vmin = variable.userMin ?? variable.min, vmax = variable.userMax ?? variable.max;
+    const sentinel = isoValue - Math.max(1e-3, (vmax - vmin)) * 0.75;
     const field = new Float32Array(NX * NY * NZ);
     const idx = (i, k, j) => (j * NY + k) * NX + i;
     for (let j = 0; j < NZ; j++) {
@@ -223,17 +228,30 @@ export const Fields = {
         for (let i = 0; i < NX; i++) {
           const lon = lon0 + i * dLon;
           const bd = Bathy.at(lon, lat);
-          field[idx(i, k, j)] = (bd > -d - 2) ? -1e6 : fieldValue(varId, lon, lat, d, tn, bd);
+          field[idx(i, k, j)] = (bd > -d - 2) ? sentinel : fieldValue(varId, lon, lat, d, tn, bd);
         }
       }
     }
-    const positions = [];
+    // ---- marching cubes with vertex welding (indexed → smooth normals) ----
     const EDGE = MC_EDGE, TRI = MC_TRI;
     const corner = [[0,0,0],[1,0,0],[1,1,0],[0,1,0],[0,0,1],[1,0,1],[1,1,1],[0,1,1]];
     const vals = new Float32Array(8);
     const pts = [];
     for (let c = 0; c < 8; c++) pts.push([0, 0, 0]);
     const vlist = new Array(12);
+    const vertMap = new Map();          // welded vertex lookup
+    const positions = [];               // unique vertex coords (lon, depth, lat)
+    const indices = [];
+    const weld = (p) => {
+      const key = ((p[0] * 1000 + 0.5) | 0) + ',' + ((p[1] * 10 + 0.5) | 0) + ',' + ((p[2] * 1000 + 0.5) | 0);
+      let vi = vertMap.get(key);
+      if (vi === undefined) {
+        vi = positions.length / 3;
+        positions.push(p[0], p[1], p[2]);
+        vertMap.set(key, vi);
+      }
+      return vi;
+    };
     for (let j = 0; j < NZ - 1; j++) {
       for (let k = 0; k < NY - 1; k++) {
         for (let i = 0; i < NX - 1; i++) {
@@ -248,10 +266,7 @@ export const Fields = {
             if (v < isoValue) cube |= 1 << c;
           }
           const eBits = EDGE[cube];
-          if (eBits === 0) continue;
-          let skip = false;
-          for (let c = 0; c < 8; c++) if (vals[c] < -1e5) { skip = true; break; }
-          if (skip) continue;
+          if (eBits === 0) continue;     // fully inside or outside (incl. all-land)
           for (let e = 0; e < 12; e++) {
             if (eBits & (1 << e)) {
               const [a, b] = MC_EDGE_VERTS[e];
@@ -265,31 +280,57 @@ export const Fields = {
           }
           const tri = TRI[cube];
           for (let t = 0; t < tri.length; t += 3) {
-            for (let q = 0; q < 3; q++) {
-              const p = vlist[tri[t + q]];
-              positions.push(p[0] - DOMAIN.cx, -(p[1] / 1000) * Scene.ve, -(p[2] - DOMAIN.cz));
-            }
+            const va = weld(vlist[tri[t]]), vb = weld(vlist[tri[t + 1]]), vc = weld(vlist[tri[t + 2]]);
+            if (va !== vb && vb !== vc && va !== vc) indices.push(va, vb, vc);  // drop degenerates
           }
         }
       }
     }
     this.isoGroup.clear();
-    if (!positions.length) return 0;
+    if (!indices.length) return 0;
+
+    // ---- world-space positions + depth-graded vertex colors ----
+    const nVerts = positions.length / 3;
+    const wpos = new Float32Array(nVerts * 3);
+    let dMin = Infinity, dMax = -Infinity;
+    for (let v = 0; v < nVerts; v++) {
+      const dep = positions[v * 3 + 1];
+      if (dep < dMin) dMin = dep;
+      if (dep > dMax) dMax = dep;
+    }
+    const dSpan = Math.max(1, dMax - dMin);
+    const nv = Math.min(1, Math.max(0, (isoValue - vmin) / (vmax - vmin || 1e-9)));
+    const [br, bg, bb] = this.state.cmapAt(nv);
+    const colors = new Float32Array(nVerts * 3);
+    for (let v = 0; v < nVerts; v++) {
+      const lon = positions[v * 3], dep = positions[v * 3 + 1], lat = positions[v * 3 + 2];
+      wpos[v * 3] = lon - DOMAIN.cx;
+      wpos[v * 3 + 1] = -(dep / 1000) * Scene.ve;
+      wpos[v * 3 + 2] = -(lat - DOMAIN.cz);
+      // depth grading: shallow crests brighter, deep troughs cooler & darker —
+      // reveals the 3-D topography of the surface at a glance
+      const t = Math.pow((dep - dMin) / dSpan, 0.7);
+      const shade = 1.08 - 0.62 * t;
+      colors[v * 3]     = Math.min(1, (br / 255) * shade + 0.02 * (1 - t));
+      colors[v * 3 + 1] = Math.min(1, (bg / 255) * shade + 0.03 * (1 - t));
+      colors[v * 3 + 2] = Math.min(1, (bb / 255) * shade + 0.10 * (1 - t) + 0.06 * t);
+    }
     const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-    geo.computeVertexNormals();
-    const nv = Math.min(1, Math.max(0, (isoValue - (variable.userMin ?? variable.min)) / ((variable.userMax ?? variable.max) - (variable.userMin ?? variable.min))));
-    const [r, g, b] = this.state.cmapAt(nv);
+    geo.setAttribute('position', new THREE.BufferAttribute(wpos, 3));
+    geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    geo.setIndex(indices);
+    geo.computeVertexNormals();          // indexed → smooth, organic shading
     const mat = new THREE.MeshStandardMaterial({
-      color: new THREE.Color(r / 255, g / 255, b / 255),
-      transparent: true, opacity: 0.82, side: THREE.DoubleSide,
-      roughness: 0.35, metalness: 0.15,
-      emissive: new THREE.Color(r / 900, g / 900, b / 900)
+      vertexColors: true,
+      transparent: true, opacity: 0.30 + (this.state.opacity ?? 0.8) * 0.62,
+      side: THREE.DoubleSide,
+      roughness: 0.42, metalness: 0.06,
+      emissive: new THREE.Color(br / 1300, bg / 1300, bb / 1200)
     });
     const mesh = new THREE.Mesh(geo, mat);
     mesh.renderOrder = 21;
     this.isoGroup.add(mesh);
-    return positions.length / 9;
+    return indices.length / 3;
   },
 
   // ------------------------------------------------------------- API
