@@ -65,13 +65,20 @@ export const Fields = {
         varying vec2 vLL;
         void main(){
           float b = bathyAt(vLL);
-          if (b > -uDepth - 2.0) discard;   // below seafloor or land
-          float v = fieldFn(vLL, uDepth, uTimeN);
+          if (b > -2.0) discard;            // land only
+          // bottom-following fill: on shelf shallower than the slice depth,
+          // sample at the local seafloor so the field reaches the coastline
+          // with no blue gap between water and land
+          float dEff = min(uDepth, max(2.0, -b - 1.0));
+          float v = fieldFn(vLL, dEff, uTimeN);
           vec3 col = cmapColor(v);
           // subtle contour lines of normalized value
           float nv = normValue(v);
           float band = abs(fract(nv*12.0)-0.5);
           col *= 1.0 - smoothstep(0.06,0.0,band)*0.18;
+          // gentle darkening where the slice hugs the bottom (shelf hint)
+          float shelf = clamp((uDepth - dEff) / max(uDepth, 1.0), 0.0, 1.0);
+          col *= 1.0 - 0.14 * shelf;
           gl_FragColor = vec4(col, uOpacity);
         }`
     });
@@ -113,8 +120,12 @@ export const Fields = {
           varying vec2 vLL;
           void main(){
             float b = bathyAt(vLL);
-            if (b > -uDepth - 2.0) discard;
-            float v = fieldFn(vLL, uDepth, uTimeN);
+            if (b > -2.0) discard;                       // land
+            // deep layers stay clipped by the shelf, but the shallowest
+            // layer hugs the seafloor to close the coastline gap
+            if (uDepth > 6.0 && b > -uDepth - 2.0) discard;
+            float dEff = min(uDepth, max(2.0, -b - 1.0));
+            float v = fieldFn(vLL, dEff, uTimeN);
             float nv = normValue(v);
             // emphasize extremes for volumetric readability
             float w = 0.35 + 0.65*pow(abs(nv-0.5)*2.0, 1.3);

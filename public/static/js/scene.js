@@ -665,40 +665,57 @@ export const Scene = {
 
   buildLabels() {
     const group = new THREE.Group();
-    // graticule labels
+    // Each label carries a zoom band [near, far] in world units of
+    // camera-to-label distance. It is fully visible inside the band and
+    // fades out smoothly beyond it — so the screen never clutters:
+    //   · far view  → only ocean basins & INDIA
+    //   · mid view  → seas, islands, ridges appear; giant basin text fades
+    //   · close view→ cities & local features; regional text gone
+    const setBand = (s, near, far, base = 1) => { s.userData.band = [near, far, base]; };
+
+    // graticule labels — mid band only (useless when very far or very close)
     for (let lon = 40; lon <= 110; lon += 10) {
       const s = this.makeTextSprite(`${lon}°E`, { size: 40, color: '#5a7896' });
       const [x, z] = toWorld(lon, DOMAIN.lat0 + 0.4);
-      s.position.set(x, 0.6, z + 1.6); group.add(s);
+      s.position.set(x, 0.6, z + 1.6);
+      setBand(s, 14, 150, 0.9);
+      group.add(s);
     }
     for (let lat = -20; lat <= 30; lat += 10) {
       const s = this.makeTextSprite(lat === 0 ? 'EQ' : `${Math.abs(lat)}°${lat > 0 ? 'N' : 'S'}`, { size: 40, color: '#5a7896' });
       const [x, z] = toWorld(DOMAIN.lon0 + 0.4, lat);
-      s.position.set(x - 1.8, 0.6, z); group.add(s);
+      s.position.set(x - 1.8, 0.6, z);
+      setBand(s, 14, 150, 0.9);
+      group.add(s);
     }
-    // geographic labels
+    // geographic labels — tiered zoom bands
+    //   [name, lon, lat, color, size, near, far]
     const geoNames = [
-      ['ARABIAN SEA', 64, 14, '#7fa3c0', 62],
-      ['BAY OF BENGAL', 87.5, 12.5, '#7fa3c0', 62],
-      ['INDIAN OCEAN', 78, -15, '#7fa3c0', 70],
-      ['INDIA', 78.6, 21.5, '#c9b896', 66],
-      ['Andaman Sea', 96.5, 9.5, '#6b8aa8', 42],
-      ['Laccadive Sea', 74, 6.5, '#6b8aa8', 38],
-      ['Somali Basin', 52, 2, '#6b8aa8', 40],
-      ['Sri Lanka', 80.8, 7.8, '#b8a888', 34],
-      ['Sumatra', 100.5, -1.5, '#b8a888', 40],
-      ['Madagascar', 47, -20.5, '#b8a888', 42],
-      ['Ninety East Ridge', 90.2, -8, '#5a7896', 34],
-      ['Carlsberg Ridge', 61, 4, '#5a7896', 34]
+      // tier 0 · basins: only from afar
+      ['ARABIAN SEA',       64,   14,   '#7fa3c0', 62, 46, 900],
+      ['BAY OF BENGAL',     87.5, 12.5, '#7fa3c0', 62, 46, 900],
+      ['INDIAN OCEAN',      78,  -15,   '#7fa3c0', 70, 52, 900],
+      ['INDIA',             78.6, 21.5, '#c9b896', 66, 46, 900],
+      // tier 1 · seas & islands: mid zoom
+      ['Andaman Sea',       96.5,  9.5, '#6b8aa8', 42, 16, 90],
+      ['Laccadive Sea',     74,    6.5, '#6b8aa8', 38, 16, 80],
+      ['Somali Basin',      52,    2,   '#6b8aa8', 40, 16, 90],
+      ['Sri Lanka',         80.8,  7.8, '#b8a888', 34, 12, 70],
+      ['Sumatra',          100.5, -1.5, '#b8a888', 40, 14, 80],
+      ['Madagascar',        47,  -20.5, '#b8a888', 42, 14, 80],
+      // tier 2 · seafloor features: mid-close zoom
+      ['Ninety East Ridge', 90.2, -8,   '#5a7896', 34, 12, 60],
+      ['Carlsberg Ridge',   61,    4,   '#5a7896', 34, 12, 60]
     ];
-    for (const [name, lon, lat, color, sz] of geoNames) {
+    for (const [name, lon, lat, color, sz, near, far] of geoNames) {
       const s = this.makeTextSprite(name, { size: sz, color, weight: 700 });
       const [x, z] = toWorld(lon, lat);
       const e = this.dispAt(lon, lat);
       s.position.set(x, e > 0 ? (e / 1000) * this.landScale + 1.3 : 0.9, z);
+      setBand(s, near, far);
       group.add(s);
     }
-    // city markers
+    // city markers — close zoom only
     const cities = [
       ['Mumbai', 72.87, 19.07], ['Chennai', 80.27, 13.08], ['Visakhapatnam · INCOIS', 83.3, 17.7],
       ['Kochi', 76.26, 9.93], ['Colombo', 79.86, 6.93], ['Port Blair', 92.75, 11.66]
@@ -707,10 +724,13 @@ export const Scene = {
       const [x, z] = toWorld(lon, lat);
       const e = Math.max(0, this.dispAt(lon, lat));
       const y = (e / 1000) * this.landScale + 0.25;
-      const dot = new THREE.Mesh(new THREE.SphereGeometry(0.16, 10, 8), new THREE.MeshBasicMaterial({ color: 0xffd9a0 }));
+      const dot = new THREE.Mesh(new THREE.SphereGeometry(0.16, 10, 8),
+        new THREE.MeshBasicMaterial({ color: 0xffd9a0, transparent: true }));
       dot.position.set(x, y, z);
       const s = this.makeTextSprite(name, { size: 34, color: '#e8d5b0', weight: 600 });
       s.position.set(x, y + 1.1, z);
+      setBand(s, 6, 46);
+      s.userData.dot = dot;          // dot follows its label's visibility
       group.add(dot, s);
     }
     this.labelGroup = group;
@@ -748,13 +768,25 @@ export const Scene = {
   update(dt, elapsed) {
     this.waterMat.uniforms.uTime.value = elapsed;
     this.skyMat.uniforms.uTime.value = elapsed;
-    // fade geographic labels when camera gets close (avoid giant watermark text)
+    // adaptive labels: each sprite has a zoom band [near, far] — fully
+    // visible inside, smooth fade at both ends. Keeps the screen uncluttered
+    // at every zoom level (basins from afar, cities up close).
     if (this.labelGroup && this.labelGroup.visible) {
       const cp = this.camera.position;
+      const sm = (e0, e1, x) => {
+        const t = Math.min(1, Math.max(0, (x - e0) / (e1 - e0)));
+        return t * t * (3 - 2 * t);
+      };
       for (const ch of this.labelGroup.children) {
-        if (!ch.isSprite) continue;
+        if (!ch.isSprite || !ch.userData.band) continue;
+        const [near, far, base = 1] = ch.userData.band;
         const d = ch.position.distanceTo(cp);
-        ch.material.opacity = Math.min(1, Math.max(0, (d - 10) / 14)) * Math.min(1, Math.max(0.15, 190 / d / 1.2));
+        // ease in past `near`, ease out toward `far`
+        const a = sm(near * 0.72, near, d) * (1 - sm(far * 0.78, far, d)) * base;
+        ch.material.opacity = a;
+        ch.visible = a > 0.02;
+        const dot = ch.userData.dot;
+        if (dot) { dot.material.opacity = Math.max(a, 0.15); dot.visible = a > 0.02 || d < 60; }
       }
     }
     this.controls.update();
