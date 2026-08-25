@@ -4,13 +4,16 @@
 import * as THREE from 'three';
 import { VARIABLES, VAR_INDEX, TIME, tNorm, fieldValue, toGeo, yToDepth } from './ocean-model.js';
 import { Bathy } from './bathy.js';
+import { World } from './world.js';
+import { Atmos } from './atmosphere.js';
+import { Cinematic } from './cinematic.js';
 import { buildFleet, Fleet } from './instruments.js';
 import { Scene } from './scene.js';
 import { Fields } from './fields.js';
 import { Particles } from './particles.js';
 import { Markers } from './markers.js';
 import { cmapBytes, evalColormap } from './colormaps.js';
-import { buildUI, refreshVariableUI, refreshColorbar, refreshDepthUI, refreshTimeUI, renderInspector, refreshStats, toast } from './ui.js';
+import { buildUI, refreshVariableUI, refreshColorbar, refreshDepthUI, refreshTimeUI, renderInspector, refreshStats, refreshSolar, toast } from './ui.js';
 import { createTour } from './tour.js';
 
 const bootStatus = (msg, pct) => {
@@ -24,6 +27,7 @@ const state = {
   playing: false, playSpeed: 1, playAcc: 0,
   opacity: 0.85, selected: null, inspTab: 'profile',
   isoValue: 20, isoDirty: true, section: 'somali',
+  sunMode: 'solar', cloudAmt: 0.85, contextWorld: true, autoOrbit: false,
   cmapAt(t) { return evalColormap(this.palette, t, this.reversed); }
 };
 
@@ -80,6 +84,7 @@ const actions = {
     const tn = tNorm(i);
     Fields.setTime(tn);
     Particles.setTime(tn);
+    Atmos.setModelTime(i);          // sun & terminator follow the model clock
     if (state.mode === 'iso') state.isoDirty = true;
     refreshTimeUI(UI);
     refreshStats(UI);
@@ -112,6 +117,7 @@ const actions = {
     else if (layer === 'streamlines') Particles.setLayer('streamlines', on);
     else if (layer === 'vectors') Particles.setLayer('vectors', on);
     else if (layer === 'labels') Scene.labelGroup.visible = on;
+    else if (layer === 'context') { state.contextWorld = on; World.setVisible(on); }
     else Markers.setLayer(layer, on);
     const key = layer === 'currents' ? 'particles' : layer;
     const tog = document.querySelector(`.tog[data-layer="${key}"]`);
@@ -186,6 +192,32 @@ const actions = {
       insp.classList.remove('open');
     }
   },
+  setSunMode(mode) {
+    state.sunMode = mode;
+    Atmos.setMode(mode);
+    if (mode === 'solar') Atmos.setModelTime(state.timeIdx, true);
+    document.querySelectorAll('#sun-mode button').forEach(b => b.classList.toggle('active', b.dataset.sun === mode));
+    toast(mode === 'solar' ? 'Sun follows model time — terminator live' : 'Studio lighting — fixed key light', 'fa-sun');
+  },
+  setClouds(a) {
+    state.cloudAmt = a;
+    Atmos.setCloudAmount(a);
+    const el = UI && UI.$('cloud-val');
+    if (el) el.textContent = a < 0.01 ? 'clear' : Math.round(a * 100) + '%';
+  },
+  setContextWorld(on) {
+    state.contextWorld = on;
+    World.setVisible(on);
+    const tog = document.querySelector('.tog[data-layer="context"]');
+    if (tog) tog.classList.toggle('on', on);
+  },
+  toggleAutoOrbit(on) {
+    state.autoOrbit = on === undefined ? !state.autoOrbit : on;
+    Cinematic.setAutoOrbit(state.autoOrbit);
+    const b = UI && UI.$('btn-orbit');
+    if (b) b.classList.toggle('active', state.autoOrbit);
+    toast(state.autoOrbit ? 'Cinematic orbit engaged' : 'Cinematic orbit released', 'fa-arrows-rotate');
+  },
   reinspect() { if (state.selected) renderInspector(UI, state.selected); },
   flyTo(lon, lat, dist) { Scene.flyTo(lon, lat, dist); },
   resetView() { Scene.flyTo(74, 2, 105, 1500); },
@@ -195,8 +227,11 @@ const actions = {
 // ------------------------------------------------------------------ boot
 async function boot() {
   try {
-    bootStatus('Loading real bathymetry (ETOPO grid)…', 12);
+    bootStatus('Loading real bathymetry (ETOPO grid)…', 10);
     await Bathy.load();
+
+    bootStatus('Loading regional context topography…', 22);
+    await World.load();
 
     bootStatus('Deploying observation fleet…', 30);
     buildFleet();
@@ -218,6 +253,11 @@ async function boot() {
     bootStatus('Placing Argo floats, gliders, moorings…', 84);
     Markers.init();
 
+    bootStatus('Computing solar geometry & monsoon clouds…', 88);
+    Atmos.setModelTime(state.timeIdx, true);
+    Atmos.setCloudAmount(state.cloudAmt);
+    Cinematic.init(Scene, state, actions);
+
     bootStatus('Wiring the bridge console…', 92);
     UI = buildUI(state, actions);
     tour = createTour(state, actions);
@@ -227,6 +267,8 @@ async function boot() {
     actions.setIsoValue(20);
     actions.setSection('somali');
     actions.setParticleDensity(0.65);
+    actions.setClouds(state.cloudAmt);
+    refreshSolar(UI);
 
     // picking
     setupPicking(canvas);
@@ -235,7 +277,8 @@ async function boot() {
     setTimeout(() => {
       document.getElementById('boot-screen').classList.add('hidden');
       document.getElementById('app').removeAttribute('aria-hidden');
-      toast('Welcome aboard. Press G for the guided tour.', 'fa-water');
+      // cinematic arrival: the world assembles and the camera settles in
+      Cinematic.playIntro();
     }, 450);
 
     // force one shader compile of every material up front
@@ -328,6 +371,7 @@ function animate() {
 
   Particles.update(dt, elapsed);
   Markers.update(elapsed);
+  Cinematic.update(dt, elapsed);
   Scene.update(dt, elapsed);
 
   // compass
@@ -339,6 +383,7 @@ function animate() {
   if (needle) needle.style.transform = `rotate(${-az * 180 / Math.PI - 45}deg)`;
 
   if (++statsTick % 90 === 0) refreshStats(UI);
+  if (statsTick % 12 === 0) refreshSolar(UI);
 
   Scene.renderer.render(Scene.scene, Scene.camera);
 }

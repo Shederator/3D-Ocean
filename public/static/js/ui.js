@@ -4,6 +4,7 @@
 import { VARIABLES, VAR_INDEX, TIME, timeOfStep, fieldValue, tempF, salF, chlF, oxyF } from './ocean-model.js';
 import { PALETTES, cmapCSS, drawColorbar, cssColor } from './colormaps.js';
 import { Bathy, PLACES } from './bathy.js';
+import { Atmos } from './atmosphere.js';
 import { Fleet, profileStats } from './instruments.js';
 import { drawProfile, drawTS, drawMisfit, drawSpark } from './charts.js';
 
@@ -126,7 +127,30 @@ export function buildUI(state, actions) {
           <div class="tog on" data-layer="glider"><span class="tog-ic"><i class="fa-solid fa-paper-plane" style="color:#facc15"></i></span><span class="tog-name">Gliders</span><span class="tog-count" id="cnt-glider"></span><span class="tswitch"></span></div>
           <div class="tog on" data-layer="mooring"><span class="tog-ic"><i class="fa-solid fa-anchor" style="color:#c084fc"></i></span><span class="tog-name">RAMA moorings</span><span class="tog-count" id="cnt-mooring"></span><span class="tswitch"></span></div>
           <div class="tog on" data-layer="labels"><span class="tog-ic"><i class="fa-solid fa-tag" style="color:#7d93b2"></i></span><span class="tog-name">Geographic labels</span><span class="tog-count"></span><span class="tswitch"></span></div>
+          <div class="tog on" data-layer="context"><span class="tog-ic"><i class="fa-solid fa-earth-asia" style="color:#6f9ab5"></i></span><span class="tog-name">Regional context map</span><span class="tog-count">ETOPO 0.3°</span><span class="tswitch"></span></div>
         </div>
+      </div>
+      <div class="sec">
+        <div class="sec-title"><i class="fa-solid fa-sun"></i> Environment <span class="sec-right" id="env-src">NOAA solar</span></div>
+        <div class="seg" id="sun-mode">
+          <button data-sun="solar" class="active"><i class="fa-solid fa-earth-americas"></i> Model sun</button>
+          <button data-sun="studio"><i class="fa-solid fa-lightbulb"></i> Studio</button>
+        </div>
+        <div id="solar-readout">
+          <div class="sr-row">
+            <div class="sr-dial"><div id="sr-horizon"></div><div id="sr-sun"></div></div>
+            <div class="sr-info">
+              <div class="sr-phase" id="sr-phase">—</div>
+              <div class="sr-nums"><span id="sr-el">—</span> elev · <span id="sr-az">—</span> az</div>
+              <div class="sr-sub">subsolar <span id="sr-sub">—</span></div>
+            </div>
+          </div>
+        </div>
+        <div class="ctl-row" style="margin-top:9px">
+          <div class="ctl-head"><span class="ctl-label">Monsoon cloud cover</span><span class="ctl-val" id="cloud-val">85%</span></div>
+          <input type="range" id="cloud-slider" min="0" max="100" value="85" />
+        </div>
+        <button class="env-btn" id="btn-orbit"><i class="fa-solid fa-arrows-rotate"></i> Cinematic orbit</button>
       </div>
     </div>
   </aside>
@@ -176,7 +200,7 @@ export function buildUI(state, actions) {
         <button id="tl-speed" title="Playback speed">1×</button>
       </div>
       <div id="tl-meta">
-        <div class="tlm"><div class="k">Analysis</div><div class="v">t+0h · IC 19 Aug 00Z</div></div>
+        <div class="tlm"><div class="k">Analysis</div><div class="v">t+0h · IC 19 Aug 06Z</div></div>
         <div class="tlm"><div class="k">Cadence</div><div class="v">6-hourly</div></div>
         <div class="tlm"><div class="k">Horizon</div><div class="v" id="tl-horizon">—</div></div>
       </div>
@@ -291,6 +315,7 @@ export function buildUI(state, actions) {
   $('op-slider').oninput = e => actions.setOpacity(+e.target.value / 100);
   $('ve-slider').oninput = e => actions.setVE(+e.target.value);
   $('pt-slider').oninput = e => actions.setParticleDensity(+e.target.value / 100);
+  $('cloud-slider').oninput = e => actions.setClouds(+e.target.value / 100);
 
   // ---------------------------------------------------------- toggles
   const onTogClick = e => {
@@ -301,6 +326,13 @@ export function buildUI(state, actions) {
   };
   $('obs-toggles').addEventListener('click', onTogClick);
   $('cur-toggles').addEventListener('click', onTogClick);
+
+  // ---------------------------------------------------------- environment
+  $('sun-mode').addEventListener('click', e => {
+    const b = e.target.closest('button'); if (!b) return;
+    actions.setSunMode(b.dataset.sun);
+  });
+  $('btn-orbit').onclick = () => actions.toggleAutoOrbit();
   $('cnt-argo').textContent = Fleet.argo.length + ' active';
   $('cnt-glider').textContent = Fleet.gliders.length + ' missions';
   $('cnt-mooring').textContent = Fleet.moorings.length + ' buoys';
@@ -726,6 +758,32 @@ export function refreshStats(UI) {
     vals.push(c ? s / c : 0);
   }
   drawSpark(UI.$('stats-spark'), vals, { color: v.color, fill: v.color + '20', marker: Math.round(state.timeIdx / 2) });
+}
+
+/** Live solar readout: elevation dial, phase, subsolar point. Cheap — called
+ *  a few times a second from the render loop, not per frame. */
+export function refreshSolar(UI) {
+  if (!UI) return;
+  const r = Atmos.readout(75, 1);
+  const studio = Atmos.mode !== 'solar';
+  UI.$('sr-phase').textContent = studio ? 'Studio light' : r.phase;
+  UI.$('sr-el').textContent = studio ? '42.0°' : r.el.toFixed(1) + '°';
+  UI.$('sr-az').textContent = studio ? '305°' : Math.round(r.az) + '°';
+  UI.$('sr-sub').textContent = studio ? 'fixed key light'
+    : `${Math.abs(r.subLat).toFixed(1)}°${r.subLat >= 0 ? 'N' : 'S'} ${Math.abs(r.subLon).toFixed(1)}°${r.subLon >= 0 ? 'E' : 'W'}`;
+  // dial: sun dot rides an arc, elevation −20..90 mapped to the dial height
+  const sun = UI.$('sr-sun');
+  const el = studio ? 42 : r.el;
+  const az = studio ? 305 : r.az;
+  const f = Math.min(1, Math.max(0, (el + 20) / 110));
+  const ang = (az - 90) * Math.PI / 180;
+  const rad = 15 * Math.cos(Math.min(1, f) * Math.PI * 0.5) + 4;
+  sun.style.left = `calc(50% + ${Math.cos(ang) * rad}px)`;
+  sun.style.top = `calc(50% - ${f * 26 - 4}px)`;
+  const night = el < -6, gold = el >= -6 && el < 8;
+  sun.style.background = night ? '#5f7ea6' : gold ? '#ffb15e' : '#ffe6a8';
+  sun.style.boxShadow = `0 0 ${night ? 6 : 14}px ${night ? '#4d6d94' : gold ? '#ff9a3c' : '#ffd77a'}`;
+  UI.$('sr-phase').style.color = night ? '#7f9dc0' : gold ? '#ffb15e' : '#ffe6a8';
 }
 
 // ============================================================ modals

@@ -1,0 +1,1 @@
+{"lon0": -12.0, "lon1": 172.0, "lat0": -60.0, "lat1": 56.0, "nx": 614, "ny": 388, "dtype": "int16", "order": "row-major south->north, west->east", "source": "AWS Terrain Tiles (Terrarium, ETOPO1 bathymetry), zoom 3"}

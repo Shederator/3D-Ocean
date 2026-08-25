@@ -14,8 +14,11 @@ export const DOMAIN = {
 };
 
 export const TIME = {
+  // Cycle base 06Z: with the solar model driving the lighting, the analysis
+  // time t0 (index 20) then falls at 06Z ≈ late morning over the Indian Ocean,
+  // so the app opens on a sunlit domain rather than mid-night.
   steps: 41, stepHours: 6, nowIndex: 20,
-  start: Date.UTC(2026, 7, 19, 0, 0, 0)   // 2026-08-19 00Z .. 2026-08-29 00Z
+  start: Date.UTC(2026, 7, 19, 6, 0, 0)   // 2026-08-19 06Z .. 2026-08-29 06Z
 };
 export function timeOfStep(i) { return new Date(TIME.start + i * TIME.stepHours * 3600 * 1000); }
 export function tNorm(i) { return i / (TIME.steps - 1); }

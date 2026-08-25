@@ -68,6 +68,17 @@ export function createTour(state, actions) {
       }
     },
     {
+      title: 'A real sun, a real sky',
+      text: 'The block is not lit by a studio lamp — it is lit by the <b>actual sun for the model timestep</b>, computed with the NOAA solar algorithm. The <b>day/night terminator</b> sweeps the domain as the timeline plays, and the August <b>SW-monsoon cloud canopy</b> drifts on the monsoon jet, casting shadows on the sea. The Environment panel shows live solar elevation, azimuth and the subsolar point.',
+      pos: 'left',
+      action: () => {
+        actions.selectInstrument(null);
+        actions.setSunMode('solar');
+        actions.setMode('slice'); actions.setVariable('temp'); actions.setDepth(2);
+        actions.flyTo(72, 6, 62, 1600);
+      }
+    },
+    {
       title: 'Time, variables, everything is live',
       text: 'Press <b>play</b> and the whole 3D ocean animates through the 10-day window — fields, currents and statistics all update. Switch variables (<span class="kbd">1–5</span>), edit the colorbar, search any region. <b>The ocean is now explorable.</b> Over to you, judges. 🌊',
       pos: 'center',

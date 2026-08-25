@@ -7,6 +7,8 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { DOMAIN, toWorld } from './ocean-model.js';
 import { Bathy } from './bathy.js';
+import { Atmos, SOLAR_GLSL } from './atmosphere.js';
+import { World } from './world.js';
 
 export const W = DOMAIN.lon1 - DOMAIN.lon0;   // 74
 export const H = DOMAIN.lat1 - DOMAIN.lat0;   // 58
@@ -41,15 +43,18 @@ export const Scene = {
     this.controls.maxPolarAngle = Math.PI * 0.62;
     this.controls.zoomSpeed = 1.1;
 
-    // lights (affect standard materials — markers etc.)
+    // lights (affect standard materials — markers etc.). The directional light
+    // is slaved to the solar model so instruments are lit like everything else.
     const hemi = new THREE.HemisphereLight(0x9fc4e0, 0x18283a, 0.75);
     const sun = new THREE.DirectionalLight(0xfff4e0, 1.7);
     sun.position.set(-90, 130, 60);
     const fill = new THREE.DirectionalLight(0x3070b0, 0.4);
     fill.position.set(80, 40, -90);
+    this.hemiLight = hemi; this.sunLight = sun; this.fillLight = fill;
     this.scene.add(hemi, sun, fill);
 
-    this.buildSky();
+    Atmos.buildSky(this.scene);
+    this.skyMat = Atmos.skyMat;
     this.buildBathyTexture();
     this.buildDisplayGrid();
     this.buildTerrain();
@@ -58,6 +63,10 @@ export const Scene = {
     this.buildCoastline();
     this.buildGraticule();
     this.buildLabels();
+    // regional context: the rest of the Indian Ocean rim, fading into the fog
+    World.build(this.scene, { landScale: this.landScale });
+    // monsoon cloud canopy above the block
+    Atmos.buildClouds(this.scene, { y: 7.6, ext: 1.35 });
 
     addEventListener('resize', () => {
       this.camera.aspect = innerWidth / innerHeight;
@@ -65,42 +74,6 @@ export const Scene = {
       this.renderer.setSize(innerWidth, innerHeight);
     });
     return this;
-  },
-
-  // -------------------------------------------------------------- sky dome
-  buildSky() {
-    const geo = new THREE.SphereGeometry(1600, 32, 24);
-    const mat = new THREE.ShaderMaterial({
-      side: THREE.BackSide, depthWrite: false, fog: false,
-      uniforms: { uTime: { value: 0 } },
-      vertexShader: `varying vec3 vP; void main(){ vP = position; gl_Position = projectionMatrix*modelViewMatrix*vec4(position,1.0); }`,
-      fragmentShader: `
-        varying vec3 vP; uniform float uTime;
-        float hash(vec3 p){ return fract(sin(dot(p, vec3(12.9898,78.233,45.164)))*43758.5453); }
-        void main(){
-          vec3 d = normalize(vP);
-          float h = d.y;
-          vec3 deep  = vec3(0.008, 0.016, 0.035);
-          vec3 mid   = vec3(0.020, 0.055, 0.105);
-          vec3 hor   = vec3(0.055, 0.135, 0.20);
-          vec3 col = mix(hor, mid, smoothstep(-0.05, 0.28, h));
-          col = mix(col, deep, smoothstep(0.28, 0.9, h));
-          // subtle stars above horizon
-          if (h > 0.12) {
-            vec3 sp = floor(d * 260.0);
-            float s = hash(sp);
-            if (s > 0.9975) {
-              float tw = 0.6 + 0.4*sin(uTime*1.4 + s*90.0);
-              col += vec3(0.5, 0.62, 0.72) * (s - 0.9975) * 320.0 * tw * smoothstep(0.12,0.3,h);
-            }
-          }
-          // horizon glow band
-          col += vec3(0.03, 0.10, 0.13) * exp(-abs(h+0.02)*14.0);
-          gl_FragColor = vec4(col, 1.0);
-        }`
-    });
-    this.skyMat = mat;
-    this.scene.add(new THREE.Mesh(geo, mat));
   },
 
   // ------------------------------------------------- bathymetry as texture
@@ -180,17 +153,17 @@ export const Scene = {
     geo.setAttribute('grad', new THREE.BufferAttribute(grad, 2));
 
     const mat = new THREE.ShaderMaterial({
-      uniforms: {
+      uniforms: Atmos.inject({
         uVE: { value: this.ve }, uLand: { value: this.landScale },
-        uSun: { value: new THREE.Vector3(-0.55, 0.72, 0.42).normalize() },
         uFogColor: { value: new THREE.Color(0x050b14) }, uFogDensity: { value: 0.0026 }
-      },
+      }),
       vertexShader: `
         attribute float elev; attribute vec2 grad;
         uniform float uVE; uniform float uLand;
-        varying float vElev; varying vec3 vWorld; varying vec3 vN;
+        varying float vElev; varying vec3 vWorld; varying vec3 vN; varying vec2 vLL;
         void main(){
           vElev = elev;
+          vLL = vec2(position.x + 75.0, -position.z + 1.0);
           float s = elev < 0.0 ? uVE/1000.0 : uLand/1000.0;
           vec3 p = position;
           p.y = elev * s;
@@ -199,8 +172,9 @@ export const Scene = {
           gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
         }`,
       fragmentShader: `
-        uniform vec3 uSun; uniform vec3 uFogColor; uniform float uFogDensity;
-        varying float vElev; varying vec3 vWorld; varying vec3 vN;
+        uniform vec3 uFogColor; uniform float uFogDensity;
+        varying float vElev; varying vec3 vWorld; varying vec3 vN; varying vec2 vLL;
+        ${SOLAR_GLSL}
         float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1,311.7)))*43758.5453); }
         float noise(vec2 p){
           vec2 i = floor(p), f = fract(p);
@@ -238,6 +212,7 @@ export const Scene = {
         }
         void main(){
           vec3 n = normalize(vN);
+          vec3 uSun = normalize(uSunDir);
           float slope = 1.0 - n.y;
           float diff = clamp(dot(n, uSun), 0.0, 1.0);
           // soft wrap lighting + cool fill from the opposite side
@@ -264,6 +239,12 @@ export const Scene = {
             col += vec3(0.10) * smoothstep(2800.0, 3150.0, vElev) * diff;
           }
           col *= (0.40 + 0.72*wrap + 0.14*fillL);
+          // ---- model-time sun: day/night terminator + monsoon cloud shadows
+          col *= solarLight(vLL, 1.0);
+          // specular sheen on wet shelf & snow when the sun is low
+          vec3 Vv = normalize(cameraPosition - vWorld);
+          float spec = pow(max(dot(normalize(uSun + Vv), n), 0.0), 42.0);
+          col += uSunTint * spec * 0.10 * daylight(vLL) * step(0.0, -vElev);
           // atmospheric fog
           float dist = length(vWorld - cameraPosition);
           float f = 1.0 - exp(-uFogDensity*uFogDensity*dist*dist);
@@ -354,15 +335,17 @@ export const Scene = {
     const sedGeo = this._edgeGeometry();
     const sedMat = new THREE.ShaderMaterial({
       side: THREE.DoubleSide,
-      uniforms: {
+      uniforms: Atmos.inject({
         uVE: { value: this.ve }, uLand: { value: this.landScale }, uBase: { value: BASE_KM },
         uFogColor: { value: new THREE.Color(0x050b14) }, uFogDensity: { value: 0.0026 }
-      },
+      }),
       vertexShader: `
         attribute float elev; attribute float elevR; attribute float t; attribute float along;
         uniform float uVE; uniform float uLand; uniform float uBase;
         varying float vDepthM; varying vec3 vWorld; varying float vAlong; varying float vTopM;
+        varying vec2 vLLs;
         void main(){
+          vLLs = vec2(position.x + 75.0, -position.z + 1.0);
           // top = seafloor (ocean) or land surface — clamp up to the exact
           // terrain edge so no see-through gap opens behind the glass wall
           float e = max(elev, elevR);
@@ -379,6 +362,8 @@ export const Scene = {
       fragmentShader: `
         uniform vec3 uFogColor; uniform float uFogDensity;
         varying float vDepthM; varying vec3 vWorld; varying float vAlong; varying float vTopM;
+        varying vec2 vLLs;
+        ${SOLAR_GLSL}
         float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1,311.7)))*43758.5453); }
         void main(){
           vec3 col;
@@ -407,6 +392,8 @@ export const Scene = {
             float b = abs(fract(hM/420.0) - 0.5);
             col *= 1.0 - smoothstep(0.05, 0.0, b) * 0.10;
           }
+          // the block is a physical object in the world: its walls catch the sun
+          col *= mix(vec3(1.0), solarLight(vLLs, 1.0), 0.42);
           ${'${FOG}'}
           gl_FragColor = vec4(col, 1.0);
         }`.replace("${FOG}", FOG)
@@ -420,15 +407,17 @@ export const Scene = {
     const wGeo = this._edgeGeometry();
     const wMat = new THREE.ShaderMaterial({
       side: THREE.DoubleSide, transparent: true, depthWrite: false,
-      uniforms: {
+      uniforms: Atmos.inject({
         uVE: { value: this.ve },
         uFogColor: { value: new THREE.Color(0x050b14) }, uFogDensity: { value: 0.0026 }
-      },
+      }),
       vertexShader: `
         attribute float elev; attribute float elevR; attribute float t; attribute vec2 edgeN;
         uniform float uVE;
         varying float vDepthM; varying float vFloorM; varying vec3 vWorld; varying vec3 vN;
+        varying vec2 vLLg;
         void main(){
+          vLLg = vec2(position.x + 75.0, -position.z + 1.0);
           // spans sea surface → seafloor; degenerate (invisible) over land.
           // clamp down to the exact terrain edge so glass meets the floor
           float yFloor = min(min(elev, elevR), 0.0) * uVE/1000.0;
@@ -443,6 +432,8 @@ export const Scene = {
       fragmentShader: `
         uniform vec3 uFogColor; uniform float uFogDensity;
         varying float vDepthM; varying float vFloorM; varying vec3 vWorld; varying vec3 vN;
+        varying vec2 vLLg;
+        ${SOLAR_GLSL}
         void main(){
           if (vFloorM < 2.0) discard;                 // land column → no water pane
           vec3 V = normalize(cameraPosition - vWorld);
@@ -457,9 +448,14 @@ export const Scene = {
           float b2 = abs(fract(vDepthM/1000.0) - 0.5);
           float strata = smoothstep(0.016, 0.0, b2) * smoothstep(120.0, 600.0, vDepthM);
           col += vec3(0.16, 0.36, 0.44) * strata * 0.10;
-          // luminous waterline right at the surface
+          // luminous waterline right at the surface — tinted by the real sun
           float rim = exp(-vDepthM/60.0);
-          col += vec3(0.22, 0.52, 0.60) * rim * 0.5;
+          float dayg = daylight(vLLg);
+          col += mix(vec3(0.10, 0.22, 0.34), vec3(0.22, 0.52, 0.60), dayg) * rim * 0.5;
+          col += uSunTint * rim * 0.22 * dayg * smoothstep(-2.0, 6.0, uSunEl);
+          // sunlight penetrating the upper water column
+          col += uSunTint * exp(-vDepthM/220.0) * 0.055 * dayg;
+          col *= mix(0.62, 1.0, dayg);
           // transparency: glassy — read-through everywhere, denser with depth
           float alpha = 0.055
                       + 0.16 * smoothstep(0.0, 3500.0, vDepthM)
@@ -511,13 +507,13 @@ export const Scene = {
     geo.rotateX(-Math.PI / 2);
     const mat = new THREE.ShaderMaterial({
       transparent: true, depthWrite: false, side: THREE.DoubleSide,
-      uniforms: {
+      uniforms: Atmos.inject({
         uTime: { value: 0 }, uBathy: { value: this.bathyTex },
         uOpacity: { value: 0.5 }
-      },
+      }),
       vertexShader: `
         uniform float uTime; uniform sampler2D uBathy;
-        varying vec3 vW; varying vec3 vN; varying vec2 vUVb;
+        varying vec3 vW; varying vec3 vN; varying vec2 vUVb; varying vec2 vLLw;
         const vec2 LL0 = vec2(38.0, -28.0); const vec2 LLS = vec2(74.0, 58.0);
         // sum of gentle directional waves (world units)
         float wv(vec2 p, float t){
@@ -530,6 +526,7 @@ export const Scene = {
         }
         void main(){
           vec2 ll = vec2(position.x + 75.0, -position.z + 1.0);
+          vLLw = ll;
           vUVb = (ll - LL0) / LLS;
           float b = texture2D(uBathy, vUVb).r;
           // amplitude fades toward shore, zero over land
@@ -546,7 +543,8 @@ export const Scene = {
         }`,
       fragmentShader: `
         uniform float uTime; uniform float uOpacity; uniform sampler2D uBathy;
-        varying vec3 vW; varying vec3 vN; varying vec2 vUVb;
+        varying vec3 vW; varying vec3 vN; varying vec2 vUVb; varying vec2 vLLw;
+        ${SOLAR_GLSL}
         float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1,311.7)))*43758.5453); }
         void main(){
           // per-fragment land mask → crisp coastline
@@ -560,22 +558,35 @@ export const Scene = {
           vec3 shallow = vec3(0.10, 0.34, 0.40);
           vec3 deepc   = vec3(0.030, 0.13, 0.22);
           vec3 base = mix(shallow, deepc, smoothstep(-8.0, -650.0, b));
-          vec3 sky = vec3(0.34, 0.58, 0.68);
-          vec3 col = mix(base, sky, fres*0.9);
-          // sun glint
-          vec3 L = normalize(vec3(-0.55, 0.72, 0.42));
+          float day = daylight(vLLw);
+          float gold = goldenBand(vLLw);
+          // the sky the water mirrors changes with the sun
+          vec3 skyDay   = vec3(0.34, 0.58, 0.68);
+          vec3 skyNight = vec3(0.055, 0.10, 0.19);
+          vec3 skyGold  = vec3(0.72, 0.42, 0.28);
+          vec3 sky = mix(skyNight, skyDay, day);
+          sky = mix(sky, skyGold, gold * 0.6 * day);
+          vec3 col = mix(base * mix(0.45, 1.0, day), sky, fres*0.9);
+          // sun glint — follows the real solar azimuth, so it sweeps at dawn/dusk
+          vec3 L = normalize(uSunDir);
           vec3 Hv = normalize(L + V);
           float spec = pow(max(dot(N, Hv), 0.0), 300.0);
-          col += vec3(1.0, 0.96, 0.84) * spec * 0.9;
-          // micro-sparkle glitter (sparse, subtle)
+          float broad = pow(max(dot(N, Hv), 0.0), 26.0);
+          float sunUp = smoothstep(-3.0, 4.0, uSunEl) * uSolarOn + (1.0 - uSolarOn);
+          col += uSunTint * (spec * 1.15 + broad * 0.16) * sunUp * mix(0.25, 1.0, day);
+          // micro-sparkle glitter (sparse, subtle) — only in the sun's glitter path
           float g = hash(floor(vW.xz*14.0) + floor(uTime*3.0));
-          col += vec3(0.9, 0.95, 1.0) * step(0.9975, g) * 0.18 * smoothstep(0.3, 0.7, dot(N, L));
+          col += vec3(0.9, 0.95, 1.0) * step(0.9975, g) * 0.22 * smoothstep(0.3, 0.7, dot(N, L)) * sunUp;
+          // moonlit sheen so night water still reads as water
+          col += vec3(0.16, 0.24, 0.38) * pow(max(dot(N, Hv), 0.0), 90.0) * (1.0 - day) * 0.8;
+          // cloud shadows dapple the surface
+          col *= mix(1.0, cloudShade(vLLw), day * 0.9);
           // narrow shore foam band only
           float foam = smoothstep(-9.0, -1.2, b);
           float fpat = 0.55 + 0.45*sin(b*0.9 + uTime*1.6 + vW.x*2.0 + vW.z*1.7);
           col += vec3(0.72, 0.84, 0.86) * foam * fpat * 0.30;
           // transparent: the model fields below must stay readable
-          float alpha = uOpacity * (0.10 + 0.62*fres) + foam*0.18 + spec*0.30;
+          float alpha = uOpacity * (0.10 + 0.62*fres) + foam*0.18 + spec*0.30 + broad*0.05;
           gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.72));
         }`
     });
@@ -767,7 +778,20 @@ export const Scene = {
 
   update(dt, elapsed) {
     this.waterMat.uniforms.uTime.value = elapsed;
-    this.skyMat.uniforms.uTime.value = elapsed;
+    Atmos.update(dt, elapsed);
+    World.update(dt, elapsed, this.camera);
+    // slave the three.js lights (markers, instruments) to the solar model
+    if (this.sunLight) {
+      const sd = Atmos.U.uSunDir.value, tint = Atmos.U.uSunTint.value;
+      const el = Atmos.U.uSunEl.value;
+      const solar = Atmos.U.uSolarOn.value > 0.5;
+      const day = solar ? Math.min(1, Math.max(0, (el + 6) / 14)) : 1;
+      this.sunLight.position.set(sd.x * 140, sd.y * 140, sd.z * 140);
+      this.sunLight.color.copy(tint);
+      this.sunLight.intensity = 0.35 + 1.45 * day;
+      this.hemiLight.intensity = 0.30 + 0.50 * day;
+      this.fillLight.intensity = 0.22 + 0.22 * day;
+    }
     // adaptive labels: each sprite has a zoom band [near, far] — fully
     // visible inside, smooth fade at both ends. Keeps the screen uncluttered
     // at every zoom level (basins from afar, cities up close).
