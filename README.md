@@ -22,7 +22,7 @@
 | Render modes | Depth slice · Volume · Isosurface · Vertical section |
 | Depth navigator | 40 stretched z-levels, 2 m – 5 500 m, zone labels (epipelagic → abyssal) |
 | Time | 41 steps × 6 h from 19 Aug 2026 00Z, animated playback, speed control |
-| Currents | GPU particle flow advected by the analytic current field |
+| Currents | Three toggleable layers sharing one cyan→aqua→cream speed ramp: pencil-stroke flow particles (tapered ribbons, thick head → pointed tail, magnitude-responsive density/length/width), RK2 streamlines with animated direction pulses, and flat 2D dart vector glyphs with a dark underlay for legibility |
 | Observations | Argo floats, gliders, moorings — clickable, with T/S profile charts and obs-vs-model comparison |
 | Analysis | Interactive colorbar editing, domain statistics, float/region search |
 | Guidance | 10-step guided tour, compass, place labels with distance fade |
