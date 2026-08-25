@@ -225,11 +225,19 @@ export const Fields = {
     for (let k = 0; k < NY; k++) depths.push(2 + 5498 * Math.pow(k / (NY - 1), 2.0));
     const lon0 = DOMAIN.lon0, lat0 = DOMAIN.lat0;
     const dLon = (DOMAIN.lon1 - lon0) / (NX - 1), dLat = (DOMAIN.lat1 - lat0) / (NZ - 1);
-    // Land / sub-seafloor samples get a sentinel on the "below iso" side of the
-    // field so the surface CLOSES smoothly against coasts and topography
-    // instead of leaving jagged cube-sized holes.
     const vmin = variable.userMin ?? variable.min, vmax = variable.userMax ?? variable.max;
-    const sentinel = isoValue - Math.max(1e-3, (vmax - vmin)) * 0.75;
+    // Continuous bottom-following extension: samples on land / below the
+    // seafloor take the value AT the local seafloor (same trick as the depth
+    // slice). The field stays continuous across topography, so marching cubes
+    // never manufactures fake facets along the seafloor — the old fixed-side
+    // sentinel wrapped every ridge and coastline in a spurious "skin" whenever
+    // real water sat on the other side of the iso value (e.g. deep-basin O2).
+    // Sub-terrain remnants are clipped after triangulation (see below).
+    const colBathy = new Float32Array(NX * NZ);      // per-column seafloor cache
+    for (let j = 0; j < NZ; j++) {
+      const lat = lat0 + j * dLat;
+      for (let i = 0; i < NX; i++) colBathy[j * NX + i] = Bathy.at(lon0 + i * dLon, lat);
+    }
     const field = new Float32Array(NX * NY * NZ);
     const idx = (i, k, j) => (j * NY + k) * NX + i;
     for (let j = 0; j < NZ; j++) {
@@ -238,8 +246,9 @@ export const Fields = {
         const d = depths[k];
         for (let i = 0; i < NX; i++) {
           const lon = lon0 + i * dLon;
-          const bd = Bathy.at(lon, lat);
-          field[idx(i, k, j)] = (bd > -d - 2) ? sentinel : fieldValue(varId, lon, lat, d, tn, bd);
+          const bd = colBathy[j * NX + i];
+          const floor = Math.max(2, -bd);            // land → surface value
+          field[idx(i, k, j)] = fieldValue(varId, lon, lat, Math.min(d, floor), tn, bd);
         }
       }
     }
@@ -254,7 +263,9 @@ export const Fields = {
     const positions = [];               // unique vertex coords (lon, depth, lat)
     const indices = [];
     const weld = (p) => {
-      const key = ((p[0] * 1000 + 0.5) | 0) + ',' + ((p[1] * 10 + 0.5) | 0) + ',' + ((p[2] * 1000 + 0.5) | 0);
+      // Math.round (not |0 truncation) — truncation mis-rounds negative
+      // latitudes and broke welding along the equator-south seam
+      const key = Math.round(p[0] * 1000) + ',' + Math.round(p[1] * 10) + ',' + Math.round(p[2] * 1000);
       let vi = vertMap.get(key);
       if (vi === undefined) {
         vi = positions.length / 3;
@@ -297,15 +308,38 @@ export const Fields = {
         }
       }
     }
+    // dispose the previous surface (rebuilds happen every timestep during
+    // playback — without this the old geometry leaks GPU memory)
+    for (const old of this.isoGroup.children) { old.geometry.dispose(); old.material.dispose(); }
     this.isoGroup.clear();
     if (!indices.length) return 0;
 
+    // ---- clip triangles buried under the terrain ----
+    // The bottom-following extension leaves vertical "curtain" remnants below
+    // the seafloor / under land; drop every triangle whose three vertices all
+    // sit deeper than the local seafloor (small tolerance keeps a clean,
+    // slightly-embedded contact line against the terrain).
+    const nVertsAll = positions.length / 3;
+    const below = new Uint8Array(nVertsAll);
+    for (let v = 0; v < nVertsAll; v++) {
+      const lon = positions[v * 3], dep = positions[v * 3 + 1], lat = positions[v * 3 + 2];
+      const fl = Math.max(2, -Bathy.at(lon, lat));
+      below[v] = dep > fl + Math.max(12, fl * 0.05) ? 1 : 0;
+    }
+    const clipped = [];
+    for (let t = 0; t < indices.length; t += 3) {
+      const a = indices[t], b = indices[t + 1], c = indices[t + 2];
+      if (below[a] && below[b] && below[c]) continue;
+      clipped.push(a, b, c);
+    }
+    if (!clipped.length) return 0;
+
     // ---- world-space positions + depth-graded vertex colors ----
-    const nVerts = positions.length / 3;
+    const nVerts = nVertsAll;
     const wpos = new Float32Array(nVerts * 3);
     let dMin = Infinity, dMax = -Infinity;
-    for (let v = 0; v < nVerts; v++) {
-      const dep = positions[v * 3 + 1];
+    for (let t = 0; t < clipped.length; t++) {
+      const dep = positions[clipped[t] * 3 + 1];
       if (dep < dMin) dMin = dep;
       if (dep > dMax) dMax = dep;
     }
@@ -329,11 +363,12 @@ export const Fields = {
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(wpos, 3));
     geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-    geo.setIndex(indices);
+    geo.setIndex(clipped);
     geo.computeVertexNormals();          // indexed → smooth, organic shading
     const mat = new THREE.MeshStandardMaterial({
       vertexColors: true,
-      transparent: true, opacity: 0.30 + (this.state.opacity ?? 0.8) * 0.62,
+      transparent: true, opacity: 0.45 + (this.state.opacity ?? 0.8) * 0.5,
+      depthWrite: true,                  // self-occlusion — no see-through sorting mess
       side: THREE.DoubleSide,
       roughness: 0.42, metalness: 0.06,
       emissive: new THREE.Color(br / 1300, bg / 1300, bb / 1200)
@@ -341,7 +376,7 @@ export const Fields = {
     const mesh = new THREE.Mesh(geo, mat);
     mesh.renderOrder = 21;
     this.isoGroup.add(mesh);
-    return indices.length / 3;
+    return clipped.length / 3;
   },
 
   // ------------------------------------------------------------- API
@@ -365,7 +400,7 @@ export const Fields = {
     this.sliceMesh.material.uniforms.uOpacity.value = 0.35 + op * 0.65;
     for (const m of this.volumeMesh.children) m.material.uniforms.uOpacity.value = 0.05 + op * 0.24;
     this.sectionUniforms.uOpacity.value = 0.4 + op * 0.6;
-    if (this.isoGroup.children[0]) this.isoGroup.children[0].material.opacity = 0.3 + op * 0.62;
+    if (this.isoGroup.children[0]) this.isoGroup.children[0].material.opacity = 0.45 + op * 0.5;
   },
   setMode(mode) {
     this.sliceMesh.visible = mode === 'slice';
