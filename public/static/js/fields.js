@@ -6,7 +6,7 @@
 //  · Isosurface   : CPU marching cubes over the analytic field
 // ============================================================================
 import * as THREE from 'three';
-import { DOMAIN, FIELD_GLSL, VARIABLES, VAR_INDEX, fieldValue, toWorld } from './ocean-model.js';
+import { DOMAIN, FIELD_GLSL, VARIABLES, VAR_INDEX, fieldSampleJS, toWorld } from './ocean-model.js';
 import { Bathy } from './bathy.js';
 import { cmapBytes } from './colormaps.js';
 import { Scene, W, H } from './scene.js';
@@ -17,7 +17,8 @@ const COMMON_UNIFORMS = () => ({
   uTimeN: { value: 0.5 },
   uVarId: { value: 0 },
   uRange: { value: new THREE.Vector2(0, 32) },
-  uLogScale: { value: 0 }
+  uLogScale: { value: 0 },
+  uAnomaly: { value: 0 }
 });
 
 export const Fields = {
@@ -70,7 +71,7 @@ export const Fields = {
           // sample at the local seafloor so the field reaches the coastline
           // with no blue gap between water and land
           float dEff = min(uDepth, max(2.0, -b - 1.0));
-          float v = fieldFn(vLL, dEff, uTimeN);
+          float v = fieldSample(vLL, dEff, uTimeN);
           vec3 col = cmapColor(v);
           // subtle contour lines of normalized value
           float nv = normValue(v);
@@ -125,7 +126,7 @@ export const Fields = {
             // layer hugs the seafloor to close the coastline gap
             if (uDepth > 6.0 && b > -uDepth - 2.0) discard;
             float dEff = min(uDepth, max(2.0, -b - 1.0));
-            float v = fieldFn(vLL, dEff, uTimeN);
+            float v = fieldSample(vLL, dEff, uTimeN);
             float nv = normValue(v);
             // emphasize extremes for volumetric readability
             float w = 0.35 + 0.65*pow(abs(nv-0.5)*2.0, 1.3);
@@ -172,7 +173,7 @@ export const Fields = {
         void main(){
           float b = bathyAt(vLL);
           if (b > -vD - 2.0) discard;
-          float v = fieldFn(vLL, vD, uTimeN);
+          float v = fieldSample(vLL, vD, uTimeN);
           vec3 col = cmapColor(v);
           float nv = normValue(v);
           float band = abs(fract(nv*14.0)-0.5);
@@ -188,7 +189,7 @@ export const Fields = {
     this.group.add(this.sectionMesh);
 
     // endpoint pylons
-    const pylonMat = new THREE.LineBasicMaterial({ color: 0x5eead4, transparent: true, opacity: 0.9 });
+    const pylonMat = new THREE.LineBasicMaterial({ color: 0x6bd4dd, transparent: true, opacity: 0.9 });
     this.sectionPylons = new THREE.LineSegments(new THREE.BufferGeometry(), pylonMat);
     this.sectionPylons.frustumCulled = false;
     this.group.add(this.sectionPylons);
@@ -208,15 +209,15 @@ export const Fields = {
     g.setAttribute('position', new THREE.Float32BufferAttribute([ax, 1.2, az, ax, yBot, az, bx, 1.2, bz, bx, yBot, bz], 3));
     this.sectionPylons.geometry = g;
     this.sectionLabels.clear();
-    const la = Scene.makeTextSprite('A', { size: 46, color: '#5eead4', weight: 800, bg: 'rgba(6,20,30,0.85)' });
+    const la = Scene.makeTextSprite('A', { size: 46, color: '#6bd4dd', weight: 800, bg: 'rgba(11,14,20,0.88)' });
     la.position.set(ax, 2.4, az);
-    const lb = Scene.makeTextSprite('B', { size: 46, color: '#5eead4', weight: 800, bg: 'rgba(6,20,30,0.85)' });
+    const lb = Scene.makeTextSprite('B', { size: 46, color: '#6bd4dd', weight: 800, bg: 'rgba(11,14,20,0.88)' });
     lb.position.set(bx, 2.4, bz);
     this.sectionLabels.add(la, lb);
   },
 
   // -------------------------------------------------------------- isosurface
-  buildIsosurface(varId, isoValue, tn) {
+  buildIsosurface(varId, isoValue, tn, anomaly = false) {
     // marching cubes on analytic field — depth axis warped (finer near surface)
     const NX = 92, NY = 34, NZ = 72;
     const vari = VAR_INDEX[varId];
@@ -248,7 +249,7 @@ export const Fields = {
           const lon = lon0 + i * dLon;
           const bd = colBathy[j * NX + i];
           const floor = Math.max(2, -bd);            // land → surface value
-          field[idx(i, k, j)] = fieldValue(varId, lon, lat, Math.min(d, floor), tn, bd);
+          field[idx(i, k, j)] = fieldSampleJS(varId, lon, lat, Math.min(d, floor), tn, bd, anomaly);
         }
       }
     }
@@ -385,6 +386,7 @@ export const Fields = {
     for (const u of this.uniformSets) u.uVarId.value = vi;
   },
   setTime(tn) { for (const u of this.uniformSets) u.uTimeN.value = tn; },
+  setAnomaly(on) { for (const u of this.uniformSets) u.uAnomaly.value = on ? 1 : 0; },
   setRange(mn, mx, log) {
     for (const u of this.uniformSets) { u.uRange.value.set(mn, mx); u.uLogScale.value = log ? 1 : 0; }
   },

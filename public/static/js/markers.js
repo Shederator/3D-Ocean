@@ -12,7 +12,7 @@ import { toWorld } from './ocean-model.js';
 import { Fleet } from './instruments.js';
 import { Scene } from './scene.js';
 
-const COLORS = { argo: 0xfb923c, glider: 0xfacc15, mooring: 0xc084fc };
+const COLORS = { argo: 0xe0975f, glider: 0xd4bc5c, mooring: 0xa294c9 };
 
 function bodyMat(color, emissiveScale = 0.35) {
   return new THREE.MeshStandardMaterial({
@@ -40,7 +40,7 @@ export const Markers = {
       const g = new THREE.RingGeometry(r0, r1, 48);
       g.rotateX(-Math.PI / 2);
       return new THREE.Mesh(g, new THREE.MeshBasicMaterial({
-        color: 0x5eead4, transparent: true, opacity: op, side: THREE.DoubleSide, depthWrite: false
+        color: 0x6bd4dd, transparent: true, opacity: op, side: THREE.DoubleSide, depthWrite: false
       }));
     };
     const r1 = mkRing(0.85, 0.92, 0.9);

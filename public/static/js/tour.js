@@ -14,9 +14,9 @@ export function createTour(state, actions) {
     },
     {
       title: 'A living model field',
-      text: 'The colored plane is <b>sea temperature from the numerical model</b>, evaluated on the GPU at every pixel. Notice the cold <b>Somali upwelling</b> filaments (dark) against the 29 °C warm pool — a signature of the summer monsoon.',
+      text: 'The coloured plane is <b>sea temperature from the numerical model</b>, evaluated on the GPU at every pixel. We have jumped to <b>late July — peak SW monsoon</b>: cold <b>Somali upwelling</b> filaments stand out against the warm pool, exactly as the summer monsoon dictates.',
       pos: 'left',
-      action: () => { actions.setVariable('temp'); actions.setDepth(2); actions.flyTo(60, 8, 46); }
+      action: () => { actions.setVariable('temp'); actions.setDepth(2); actions.setTimeIndex(41); actions.flyTo(60, 8, 46); }
     },
     {
       title: 'Descend through the water column',
@@ -59,7 +59,7 @@ export function createTour(state, actions) {
       }
     },
     {
-      title: 'Observation vs Model — the money shot',
+      title: 'Observation vs Model diagnostics',
       text: 'The <b>“vs Model” tab</b> overlays this float\'s measured profile on the co-located model column and computes <b>RMSE, bias and O−B misfit</b> — instant validation that forecasters currently assemble by hand across multiple tools.',
       pos: 'left',
       action: () => {
@@ -68,10 +68,10 @@ export function createTour(state, actions) {
       }
     },
     {
-      title: 'Time, variables, everything is live',
-      text: 'Press <b>play</b> and the whole 3D ocean animates through the 10-day window — fields, currents and statistics all update. Switch variables (<span class="kbd">1–5</span>), edit the colorbar, search any region. <b>The ocean is now explorable.</b> Over to you, judges. 🌊',
+      title: 'Play the whole year',
+      text: 'Press <b>play</b> and the ocean runs through <b>all 73 pentads of the climatological year</b> — the Somali Current reverses, the Great Whirl spins up and dies, Wyrtki jets fire at the transitions, blooms flare and fade. Switch variables (<span class="kbd">1–5</span>), toggle <b>Anomaly</b> (<span class="kbd">A</span>), scrub any month. <b>The full annual ocean state is now explorable.</b>',
       pos: 'center',
-      action: () => { actions.selectInstrument(null); actions.resetView(); actions.setVariable('temp'); actions.animateDepth(5); actions.play(true); }
+      action: () => { actions.selectInstrument(null); actions.resetView(); actions.setVariable('temp'); actions.animateDepth(5); actions.setTimeIndex(0); actions.play(true); }
     }
   ];
 
@@ -95,10 +95,10 @@ export function createTour(state, actions) {
   }
   function place(pos) {
     if (pos === 'center') {
-      card.style.left = '50%'; card.style.top = 'auto'; card.style.bottom = '130px';
+      card.style.left = '50%'; card.style.top = 'auto'; card.style.bottom = 'calc(var(--dock-h) + 20px)';
       card.style.transform = 'translateX(-50%)';
     } else {
-      card.style.left = '324px'; card.style.top = '90px'; card.style.bottom = 'auto';
+      card.style.left = 'calc(var(--rail-w) + var(--gutter) * 2)'; card.style.top = 'calc(var(--tb-h) + var(--gutter))'; card.style.bottom = 'auto';
       card.style.transform = 'none';
     }
   }

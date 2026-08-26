@@ -5,9 +5,9 @@
 import { sigmaTheta } from './ocean-model.js';
 
 const FONT = '10px "JetBrains Mono", monospace';
-const GRID = 'rgba(125,147,178,0.14)';
-const AXIS = 'rgba(125,147,178,0.55)';
-const TXT = '#7d93b2';
+const GRID = 'rgba(255,255,255,0.055)';
+const AXIS = 'rgba(255,255,255,0.22)';
+const TXT = '#6d7787';
 
 function setupCanvas(canvas, cssH) {
   const dpr = Math.min(devicePixelRatio || 1, 2);
@@ -131,7 +131,7 @@ export function drawTS(canvas, points, opts = {}) {
   const sigmas = [];
   for (let sg = 20; sg <= 28.5; sg += 0.5) sigmas.push(sg);
   for (const sg of sigmas) {
-    ctx.strokeStyle = 'rgba(94,234,212,0.13)'; ctx.lineWidth = 1;
+    ctx.strokeStyle = 'rgba(63,184,196,0.14)'; ctx.lineWidth = 1;
     ctx.beginPath();
     let started = false, lx = 0, ly = 0;
     for (let i = 0; i <= 60; i++) {
@@ -150,7 +150,7 @@ export function drawTS(canvas, points, opts = {}) {
     }
     ctx.stroke();
     if (lx > padL && ly > padT && ly < padT + ph - 4) {
-      ctx.fillStyle = 'rgba(94,234,212,0.5)';
+      ctx.fillStyle = 'rgba(63,184,196,0.55)';
       ctx.textAlign = 'right';
       ctx.fillText(sg.toFixed(1), lx - 2, ly - 2);
     }
@@ -200,11 +200,11 @@ export function drawMisfit(canvas, rows, opts = {}) {
     ctx.fillStyle = TXT; ctx.textAlign = 'right';
     ctx.fillText(td >= 1000 ? (td / 1000) + 'k' : String(Math.round(td)), padL - 5, Y(td) + 3);
   }
-  ctx.strokeStyle = 'rgba(219,234,254,0.4)';
+  ctx.strokeStyle = 'rgba(230,234,240,0.30)';
   ctx.beginPath(); ctx.moveTo(X(0), padT); ctx.lineTo(X(0), padT + ph); ctx.stroke();
   ctx.strokeStyle = AXIS; ctx.strokeRect(padL, padT, pw, ph);
   for (const r of rows) {
-    ctx.fillStyle = r.misfit >= 0 ? 'rgba(248,113,113,0.75)' : 'rgba(56,189,248,0.75)';
+    ctx.fillStyle = r.misfit >= 0 ? 'rgba(217,138,106,0.85)' : 'rgba(127,168,204,0.85)';
     const x0 = X(0), x1 = X(r.misfit);
     ctx.fillRect(Math.min(x0, x1), Y(r.d) - 1.4, Math.abs(x1 - x0), 2.8);
   }
@@ -213,7 +213,7 @@ export function drawMisfit(canvas, rows, opts = {}) {
 }
 
 /** small sparkline for stats panel */
-export function drawSpark(canvas, values, { color = '#22d3ee', fill = 'rgba(34,211,238,0.12)', marker = -1 } = {}) {
+export function drawSpark(canvas, values, { color = '#3fb8c4', fill = 'rgba(63,184,196,0.12)', marker = -1 } = {}) {
   const { ctx, w, h } = setupCanvas(canvas, canvas.clientHeight || 54);
   let mn = Math.min(...values), mx = Math.max(...values);
   const pad = (mx - mn) * 0.15 || 0.5; mn -= pad; mx += pad;
