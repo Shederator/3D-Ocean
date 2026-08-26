@@ -68,10 +68,28 @@ export function createTour(state, actions) {
       }
     },
     {
+      title: 'Analysis tools — interrogate anything',
+      text: 'The <b>Analysis tools</b> (left rail) arm click-to-query modes: <b>Point</b> (<span class="kbd">P</span>) opens a full water-column report — profile, annual cycle, MLD, thermocline, TCHP — for any ocean point you click. <b>Transect</b> (<span class="kbd">T</span>) lets you draw a custom A→B line: the 3D curtain follows it and a 2D section chart appears. <b>Area</b> (<span class="kbd">R</span>) drags a box for regional statistics + histograms. Everything exports to <b>CSV</b>.',
+      pos: 'left',
+      action: () => { actions.selectInstrument(null); actions.setMode('slice'); actions.resetView(); }
+    },
+    {
+      title: 'Hazard & Prediction console',
+      text: 'Press <span class="kbd">H</span> for the <b>disaster-management view</b>: real <b>IBTrACS best tracks</b> (MOCHA, BIPARJOY, MICHAUNG, REMAL…), a live forecast demo with an IMD-style <b>cone of uncertainty</b>, the <b>Tropical Cyclone Heat Potential</b> overlay showing the ocean energy available to storms, plus auto-generated <b>marine-heatwave, upwelling and swell advisories</b> for the current pentad.',
+      pos: 'left',
+      action: () => { actions.openHazards(); document.getElementById('btn-hazard')?.classList.add('active'); actions.flyTo(88, 12, 60, 1600); }
+    },
+    {
       title: 'Play the whole year',
       text: 'Press <b>play</b> and the ocean runs through <b>all 73 pentads of the climatological year</b> — the Somali Current reverses, the Great Whirl spins up and dies, Wyrtki jets fire at the transitions, blooms flare and fade. Switch variables (<span class="kbd">1–5</span>), toggle <b>Anomaly</b> (<span class="kbd">A</span>), scrub any month. <b>The full annual ocean state is now explorable.</b>',
       pos: 'center',
-      action: () => { actions.selectInstrument(null); actions.resetView(); actions.setVariable('temp'); actions.animateDepth(5); actions.setTimeIndex(0); actions.play(true); }
+      action: () => {
+        actions.selectInstrument(null);
+        document.getElementById('hazard-panel')?.classList.remove('open');
+        document.getElementById('btn-hazard')?.classList.remove('active');
+        actions.setHazardMode(false);
+        actions.resetView(); actions.setVariable('temp'); actions.animateDepth(5); actions.setTimeIndex(0); actions.play(true);
+      }
     }
   ];
 

@@ -991,3 +991,91 @@ kbd, .kbd {
   #inspector, #stats-panel { width: calc(100vw - var(--gutter) * 2); }
   #compass { display: none; }
 }
+
+/* ============================================================================
+   Analysis tools & Hazard console
+   ============================================================================ */
+#gl.analysis-cursor { cursor: crosshair !important; }
+
+#ana-hint {
+  display: none; margin-top: 8px;
+  font-size: 10.5px; line-height: 1.5; color: var(--accent-hi);
+  background: var(--accent-wash); border: 1px solid var(--accent-line);
+  border-radius: var(--r-xs); padding: 7px 9px;
+}
+#ana-hint.on { display: block; }
+.sp-note { font-size: 9.5px; color: var(--text-4); margin-top: 7px; line-height: 1.4; }
+
+#analysis-panel, #hazard-panel {
+  position: absolute; z-index: 44;
+  top: calc(var(--tb-h) + var(--gutter)); right: var(--gutter);
+  width: 384px;
+  max-height: calc(100% - var(--tb-h) - var(--dock-h) - var(--gutter) * 2);
+  display: flex; flex-direction: column; overflow: hidden;
+  padding: 14px 16px 14px;
+  transform: translateX(calc(100% + var(--gutter))); opacity: 0;
+  transition: transform .32s var(--ease), opacity .22s;
+}
+#analysis-panel.open, #hazard-panel.open { transform: none; opacity: 1; }
+.pnl-scroll { overflow-y: auto; min-height: 0; padding-right: 4px; margin-right: -6px; }
+.pnl-scroll::-webkit-scrollbar { width: 7px; }
+.pnl-scroll::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.10); border-radius: 4px; }
+
+.ana-actions { display: flex; gap: 7px; margin: 4px 0 13px; }
+.ana-actions .mini-btn { flex: 1; }
+
+/* Hazard chip in the top bar */
+.hz-chip { position: relative; }
+.hz-chip i { color: #d98a6a; }
+.hz-chip.active { background: rgba(217,138,106,.12); border-color: rgba(217,138,106,.4); color: #f0b090; }
+.hz-badge {
+  min-width: 14px; height: 14px; padding: 0 4px;
+  display: grid; place-items: center;
+  font-size: 8.5px; font-weight: 700; font-family: var(--mono);
+  color: #0b0e14; background: #d98a6a; border-radius: 7px;
+}
+
+/* hazard toggles reuse .tog list styling */
+.hz-toggles { display: flex; flex-direction: column; gap: 4px; }
+
+.hz-card {
+  background: var(--inset); border: 1px solid var(--line);
+  border-left: 2px solid var(--accent-dim);
+  border-radius: var(--r-xs); padding: 10px 12px; margin-bottom: 8px;
+}
+.hz-card.lvl-severe { border-left-color: #c05138; background: rgba(192,81,56,0.06); }
+.hz-card.lvl-warn { border-left-color: #d98a6a; }
+.hz-card.lvl-watch { border-left-color: #d4bc5c; }
+.hz-card.lvl-info { border-left-color: #7fa8cc; }
+.hz-card-head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+.hz-card-head i { font-size: 11px; color: var(--text-3); }
+.hz-card.lvl-severe .hz-card-head i { color: #e07a5f; }
+.hz-lvl {
+  font-size: 8px; font-weight: 700; letter-spacing: .12em; font-family: var(--mono);
+  color: var(--lv); border: 1px solid var(--lv); border-radius: 3px; padding: 1px 5px;
+  flex: none;
+}
+.hz-title { font-size: 11.5px; font-weight: 600; color: var(--text); line-height: 1.35; }
+.hz-body-text { font-size: 11px; line-height: 1.55; color: var(--text-2); }
+.hz-body-text b { color: var(--text); }
+.hz-action {
+  margin-top: 7px; font-size: 10px; color: var(--text-3);
+  border-top: 1px solid var(--line-soft); padding-top: 6px; line-height: 1.45;
+}
+.hz-action i { margin-right: 6px; color: var(--accent-dim); }
+
+.hz-storm-list { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; margin-bottom: 12px; }
+.hz-storm {
+  display: flex; align-items: center; gap: 7px;
+  background: var(--inset); border: 1px solid var(--line);
+  border-radius: var(--r-xs); padding: 7px 9px; cursor: pointer;
+  text-align: left; transition: border-color .15s, background .15s;
+}
+.hz-storm:hover { border-color: rgba(217,138,106,.45); background: rgba(217,138,106,.06); }
+.hz-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--c); flex: none; }
+.hz-sname { font-size: 10.5px; font-weight: 600; color: var(--text); }
+.hz-smeta { font-size: 8.5px; font-family: var(--mono); color: var(--text-4); margin-left: auto; }
+
+@media (max-width: 860px) {
+  #analysis-panel, #hazard-panel { width: calc(100vw - var(--gutter) * 2); }
+}

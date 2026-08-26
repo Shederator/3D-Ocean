@@ -5,7 +5,7 @@
 ## Project Overview
 - **Name**: VARUNA (Visualization & Analysis of Regional Underwater Numerical-model Assets)
 - **Goal**: Give oceanographers, forecasters and students an immersive, judge-ready way to explore 4-D ocean state (lon × lat × depth × time) with real bathymetry, model fields and observation platforms — entirely in the browser.
-- **Stack**: Hono + Vite + Cloudflare Pages · Three.js 0.160 (CDN importmap) · Chart.js · zero build-time bundling of frontend JS (ES modules)
+- **Stack**: Hono + Vite + Cloudflare Pages · Three.js 0.160 (CDN importmap) · custom canvas chart engine · zero build-time bundling of frontend JS (ES modules)
 
 ## The 3D Scene (crown jewel)
 - **Real bathymetry**: ETOPO-derived 592×464 int16 grid at 0.125° (lon 38–112°E, lat 28°S–30°N), streamed as `bathy.bin` + metadata
@@ -21,27 +21,53 @@
 | Variables | Temperature, Salinity, Current Speed, Chlorophyll-a, Dissolved O₂ |
 | Render modes | Depth slice · Volume · Isosurface · Vertical section |
 | Depth navigator | 40 stretched z-levels, 2 m – 5 500 m, zone labels (epipelagic → abyssal) |
-| Time | 41 steps × 6 h from 19 Aug 2026 00Z, animated playback, speed control |
+| Time | 73 pentads (full annual cycle, monsoon-aware climatology), animated playback, speed control, season bands |
 | Currents | Three toggleable layers sharing one cyan→aqua→cream speed ramp: pencil-stroke flow particles (tapered ribbons, thick head → pointed tail, magnitude-responsive density/length/width), RK2 streamlines with animated direction pulses, and flat 2D dart vector glyphs with a dark underlay for legibility |
 | Observations | Argo floats, gliders, moorings — clickable, with T/S profile charts and obs-vs-model comparison |
-| Analysis | Interactive colorbar editing, domain statistics, float/region search |
-| Guidance | 10-step guided tour, compass, place labels with distance fade |
+| **Point analysis** (`P`) | Click-to-probe any ocean cell: full-column profile, annual cycle chart, MLD / thermocline depth / TCHP stat strip, all-variables table, 2 CSV exports |
+| **Transect analysis** (`T`) | Draw a custom A→B line: live 3D GPU curtain follows the line, 2D vertical section chart, surface value along track, section CSV, swap A↔B |
+| **Area statistics** (`R`) | Draw a region box: mean / min / max / σ / wet-cell count, distribution histogram, annual cycle of area mean, extrema locations, grid + annual CSVs |
+| **Hazards & prediction** (`H`) | 7 **real IBTrACS cyclone tracks** (MOCHA, BIPARJOY, MICHAUNG, REMAL, DANA, FENGAL, TEJ) rendered in 3D with IMD category colors · demo forecast storm with cone of uncertainty · TCHP (Tropical Cyclone Heat Potential) overlay · 5-type advisory engine (active cyclone, genesis potential, marine heatwave, upwelling/PFZ, monsoon swell) · storm intensity chart with IMD category bands · JSON export |
+| Analysis extras | Interactive colorbar editing, domain statistics, float/region search |
+| Guidance | 12-step guided tour (incl. analysis & hazards), compass, place labels with distance fade |
 
 ## URLs
 - **Local dev**: http://localhost:3000 (PM2 → `wrangler pages dev dist`)
 - **Public sandbox URL**: obtained via GetServiceUrl (1-hour sandbox lifetime)
 
+## REST API (backend-ready)
+A Hono sub-app (`src/api.ts`) serves the **same analytic model** used by the frontend, with ERDDAP-style response schemas so a real NetCDF/OPeNDAP/WCS backend can be swapped in without touching the client:
+
+| Endpoint | Returns | Production mapping |
+|---|---|---|
+| `GET /api/capabilities` | datasets, variables, grid, time axis | THREDDS catalog |
+| `GET /api/point?lon&lat&time` | 60-level vertical profile | OPeNDAP point subset |
+| `GET /api/section?lonA&latA&lonB&latB` | nx×nz vertical section grid | WCS trajectory GetCoverage |
+| `GET /api/area-stats?lon0&lat0&lon1&lat1` | mean/std/min/max/n over region | WCS bbox + server-side reduce |
+| `GET /api/timeseries?lon&lat&depth` | 73-pentad annual series | ERDDAP griddap |
+| `GET /api/hazards/tracks` | real IBTrACS NI-basin best tracks | IBTrACS v04r01 / IMD RSMC |
+| `GET /api/hazards/tchp` | 60×47 TCHP grid | derived from T(z) fields |
+
+All responses carry `schema: "varuna.*.v1"` + `provenance` metadata.
+
+## Real Data Samples (ingestion contracts)
+- `public/static/data/samples/argo_profile_real_2902264.json` — genuine **Ifremer ERDDAP Argo** tabledap response (float 2902264) documenting the observation ingestion schema
+- `public/static/data/samples/ibtracs_ni_real_tracks.json` — 7 genuine **NOAA NCEI IBTrACS v04r01** North-Indian-basin cyclone tracks (2023–2024) with wind/pressure/R34/RMW per fix — used live by the Hazards console
+
 ## Data Architecture
-- **Data models**: analytic ocean model implemented twice — in JS (`ocean-model.js`) for probes/charts and in GLSL for shaders — kept strictly in sync; realistic structures (thermocline, equatorial undercurrent, coastal upwelling, monsoon currents, OMZ)
-- **Storage**: static assets only (bathymetry binary + JSON metadata in `public/static/data/`); no backend state — frontend-only prototype by design
-- **Data flow**: `bathy.bin` → Float32 GPU texture + JS bilinear sampler → terrain/water/skirt shaders + science probes
+- **Data models**: analytic ocean model implemented twice — in JS (`ocean-model.js`) for probes/charts/API and in GLSL for shaders — kept strictly in sync; realistic structures (thermocline, equatorial undercurrent, coastal upwelling, monsoon currents, OMZ)
+- **Diagnostics**: TCHP (ρc<sub>p</sub>∫(T−26)dz), D26 isotherm depth, mixed-layer depth (ΔT>0.2 K), thermocline depth (max |dT/dz|), IMD cyclone classification (D→SuCS)
+- **Storage**: static assets (bathymetry binary + JSON metadata + real data samples in `public/static/data/`) + Worker API; no persistent backend state — swap-ready for INCOIS LAS/ERDDAP
+- **Data flow**: `bathy.bin` → Float32 GPU texture + JS bilinear sampler → terrain/water/skirt shaders + science probes + REST API
 
 ## User Guide
-1. Open the app — the guided tour button (top-right) walks through all 10 features.
+1. Open the app — the guided tour button (top-right) walks through all 12 features.
 2. Pick a **variable** (left panel), then a **render mode** (Slice / Volume / Isosurface / Section).
-3. Drag the **depth navigator** to dive 2 m → 5 500 m; press **play** on the timeline for the 10-day animation.
-4. Click any **Argo float / glider / mooring** for its profile chart and model comparison.
-5. Orbit / zoom freely — the diorama block shows the bathymetric cross-section on its walls.
+3. Drag the **depth navigator** to dive 2 m → 5 500 m; press **play** on the timeline for the annual animation.
+4. **Analysis tools** (left rail, or keys `P`/`T`/`R`): click the ocean to probe a point, draw a transect, or box a region — each opens a right-side panel with charts, statistics and CSV export.
+5. **Hazards** (topbar chip, or key `H`): view real cyclone tracks in 3D, the forecast cone demo, TCHP overlay and live advisories.
+6. Click any **Argo float / glider / mooring** for its profile chart and model comparison.
+7. Orbit / zoom freely — the diorama block shows the bathymetric cross-section on its walls.
 
 ## Development
 ```bash
@@ -50,7 +76,7 @@ pm2 start ecosystem.config.cjs      # wrangler pages dev dist on :3000
 ```
 
 ## Deployment
-- **Platform**: Cloudflare Pages (frontend-only, no bindings needed)
+- **Platform**: Cloudflare Pages (Worker serves the REST API, no bindings needed)
 - **Status**: ✅ Active in sandbox
 - **Tech Stack**: Hono + TypeScript + Three.js + TailwindCSS-free custom dark UI
-- **Last Updated**: 2026-08-25
+- **Last Updated**: 2026-08-26

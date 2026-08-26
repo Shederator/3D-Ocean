@@ -17,6 +17,8 @@ import {
   refreshAnomalyUI, refreshIso, renderInspector, refreshStats, activeRange, toast
 } from './ui.js';
 import { createTour } from './tour.js';
+import { Analysis } from './analysis.js';
+import { Hazard } from './hazard.js';
 
 const bootStatus = (msg, pct) => {
   document.getElementById('boot-status').textContent = msg;
@@ -82,7 +84,7 @@ const actions = {
     UI.$('iso-panel').hidden = mode !== 'iso';
     UI.$('section-panel').hidden = mode !== 'section';
     if (mode === 'iso') state.isoDirty = true;
-    if (mode === 'section') actions.setSection(state.section);
+    if (mode === 'section' && SECTIONS[state.section]) actions.setSection(state.section);
   },
   setDepth(d) {
     state.depth = Math.round(d);
@@ -90,6 +92,7 @@ const actions = {
     Particles.setDepth(Math.max(2, state.depth));
     refreshDepthUI(UI);
     refreshStats(UI);
+    Analysis.refresh();
   },
   animateDepth(target, dur = 1800) {
     const d0 = state.depth, t0 = performance.now();
@@ -110,6 +113,7 @@ const actions = {
     refreshTimeUI(UI);
     refreshStats(UI);
     if (state.selected && state.inspTab === 'compare') renderInspector(UI, state.selected);
+    if (!state.playing) { Analysis.refresh(); Hazard.onTimeChange(); }
   },
   /** Step by n pentads, wrapping around the year */
   stepTime(n) {
@@ -216,6 +220,22 @@ const actions = {
     Fields.setSection(SECTIONS[name][0], SECTIONS[name][1]);
     document.querySelectorAll('#section-presets button').forEach(b => b.classList.toggle('active', b.dataset.sec === name));
   },
+  /** custom user-drawn transect (from the Transect analysis tool) */
+  setCustomSection(A, B) {
+    state.section = 'custom';                 // must be set BEFORE setMode so the
+    if (state.mode !== 'section') actions.setMode('section');  // preset re-apply is skipped
+    Fields.setSection(A, B);
+    document.querySelectorAll('#section-presets button').forEach(b => b.classList.remove('active'));
+  },
+  // ---------------------------------------------------- analysis tools
+  setAnalysisMode(mode) { Analysis.setMode(mode); },
+  clearAnalysis() { Analysis.clearAll(); },
+  // ---------------------------------------------------- hazards
+  openHazards() {
+    Hazard.setEnabled(true);
+    Hazard.renderPanel();
+  },
+  setHazardMode(on) { Hazard.setEnabled(on); },
   selectInstrument(inst, fly = false) {
     state.selected = inst;
     Markers.select(inst);
@@ -278,6 +298,10 @@ async function boot() {
     bootStatus('Placing Argo floats, gliders, moorings…', 84);
     Markers.init();
 
+    bootStatus('Loading real IBTrACS cyclone archive…', 88);
+    Analysis.init(state, actions);
+    await Hazard.init(state, actions);
+
     bootStatus('Wiring the bridge console…', 92);
     UI = buildUI(state, actions);
     tour = createTour(state, actions);
@@ -324,6 +348,17 @@ function setupPicking(canvas) {
     if (dx * dx + dy * dy > 25) return;   // it was a drag
     mouse.set((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
     ray.setFromCamera(mouse, Scene.camera);
+    // analysis tools claim the click first (surface-plane intersection)
+    if (Analysis.mode) {
+      const surfPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+      const p = new THREE.Vector3();
+      if (ray.ray.intersectPlane(surfPlane, p)) {
+        const [lon, lat] = toGeo(p.x, p.z);
+        if (lon >= 38 && lon <= 112 && lat >= -28 && lat <= 30) {
+          if (Analysis.handleClick(lon, lat)) return;
+        }
+      }
+    }
     const inst = Markers.pick(ray);
     if (inst) actions.selectInstrument(inst);
   });
@@ -395,6 +430,7 @@ function animate() {
 
   Particles.update(dt, elapsed);
   Markers.update(elapsed);
+  Hazard.update(elapsed);
   Scene.update(dt, elapsed);
 
   // compass — the rose rotates rigidly so its N marker points at true north on screen.
