@@ -5,7 +5,7 @@
 // ============================================================================
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { DOMAIN, toWorld } from './ocean-model.js';
+import { DOMAIN, toWorld, toGeo } from './ocean-model.js';
 import { Bathy } from './bathy.js';
 
 export const W = DOMAIN.lon1 - DOMAIN.lon0;   // 74
@@ -995,6 +995,130 @@ export const Scene = {
     if (this.waterWallMat) this.waterWallMat.uniforms.uVE.value = ve;
     if (this.bottomCap) this.bottomCap.position.y = -BASE_KM * ve;
     this.buildFrame();
+  },
+
+  // ------------------------------------------------------------------- pan
+  //
+  // OrbitControls' own right-drag pan is there, but it is undiscoverable and,
+  // more importantly, WRONG for a fixed-extent map: it pans along the camera's
+  // local axes, so with a tilted camera "left" drifts in altitude and the
+  // diorama slides out of frame with no way back except a full view reset.
+  //
+  // These helpers pan the ORBIT TARGET across the sea-surface plane instead, so
+  // panning always means "move the map centre", stays in the horizontal plane
+  // regardless of pitch, and cannot lose the model:
+  //   · direction is taken from the camera's azimuth, so "left" is left ON SCREEN
+  //   · the step scales with camera distance, so one nudge moves the same
+  //     fraction of the viewport at every zoom (a fixed world step would be a
+  //     twitch when zoomed out and a leap when zoomed in)
+  //   · the target is clamped to the domain plus a small margin, so the map can
+  //     be re-centred but never pushed off screen
+  panBy(dxFrac, dzFrac) {
+    const t = this.controls.target;
+    const cam = this.camera.position;
+    // camera azimuth: angle of the camera's ground offset from +Z toward +X
+    const az = Math.atan2(cam.x - t.x, cam.z - t.z);
+    // one unit of `frac` = this many world units, i.e. a share of the visible
+    // height at the current distance — the same law the labels use
+    const d = Math.hypot(cam.x - t.x, cam.y - t.y, cam.z - t.z);
+    const span = 2 * d * Math.tan(this.camera.fov * Math.PI / 360);
+    // screen-right and screen-up(=into the scene) in the ground plane
+    const sx = dxFrac * span, sz = dzFrac * span;
+    const before = t.clone();
+    t.x += sx * Math.cos(az) + sz * Math.sin(az);
+    t.z += -sx * Math.sin(az) + sz * Math.cos(az);
+    this.clampTarget();
+    // Carry the camera by the SAME delta. OrbitControls does not do this for us:
+    // it derives the camera from its own spherical state and only re-reads the
+    // target as the point it aims AT, so moving the target alone swings the
+    // camera's aim instead of translating the view — the map skews and the
+    // distance drifts (measured 82.1 -> 83.1 world units on a single nudge).
+    // Translating both keeps the offset rigid, which is what panning means.
+    // Applied after clampTarget so a clamped nudge moves the camera by the
+    // distance actually travelled, not the distance requested.
+    this.camera.position.add(t.clone().sub(before));
+  },
+
+  /** Keep the orbit target within the domain (plus margin) so the map is never lost. */
+  clampTarget() {
+    const t = this.controls.target;
+    const mx = 10;                                  // world units of overscroll
+    const x0 = DOMAIN.lon0 - DOMAIN.cx - mx, x1 = DOMAIN.lon1 - DOMAIN.cx + mx;
+    const z0 = -(DOMAIN.lat1 - DOMAIN.cz) - mx, z1 = -(DOMAIN.lat0 - DOMAIN.cz) + mx;
+    t.x = Math.min(x1, Math.max(x0, t.x));
+    t.z = Math.min(z1, Math.max(z0, t.z));
+  },
+
+  /** Geographic coordinates of the current map centre (the orbit target). */
+  centerGeo() {
+    const t = this.controls.target;
+    return toGeo(t.x, t.z);
+  },
+
+  /**
+   * Flush leftover inertia from OrbitControls.
+   *
+   * With enableDamping the controls keep an internal panOffset/sphericalDelta
+   * that update() keeps applying for ~2s after the mouse is released. Measured
+   * after a single left-drag pan: the target kept coasting 6.26 -> 7.43 world
+   * units. That residue also fights any animation we drive ourselves, which is
+   * what made a recentre land at 77.8°E instead of 74°E.
+   *
+   * Running one update() with damping off consumes those deltas and zeroes
+   * them, which is the only way to clear them without touching private fields.
+   */
+  stopMomentum() {
+    const damp = this.controls.enableDamping;
+    this.controls.enableDamping = false;
+    this.controls.update();          // applies and clears the pending deltas
+    this.controls.enableDamping = damp;
+  },
+
+  /**
+   * Recentre on a lon/lat, keeping the CURRENT camera distance and orientation.
+   * Distinct from flyTo, which also imposes a distance and a canned bearing —
+   * re-centring must not throw away a view the user has set up.
+   */
+  centerOn(lon, lat, dur = 700) {
+    // Clear inertia first, or coasting from a just-finished drag is added on
+    // top of the lerp and the recentre overshoots its target.
+    this.stopMomentum();
+    const [x, z] = toWorld(lon, lat);
+    const t0 = this.controls.target.clone();
+    const off = this.camera.position.clone().sub(t0);   // preserve dist + bearing
+    const t1 = new THREE.Vector3(x, t0.y, z);
+    const tStart = performance.now();
+    const ease = s => s < 0.5 ? 4 * s * s * s : 1 - Math.pow(-2 * s + 2, 3) / 2;
+    const step = () => {
+      const s = Math.min(1, (performance.now() - tStart) / dur);
+      const e = ease(s);
+      this.controls.target.lerpVectors(t0, t1, e);
+      this.camera.position.copy(this.controls.target).add(off);
+      if (s < 1) requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
+  },
+
+  /** Toggle drag-to-pan on the left mouse button (rotate moves to the right). */
+  setPanMode(on) {
+    // Flush inertia BEFORE remapping the buttons: coasting from a pan drag
+    // would otherwise keep sliding the map after the user has switched back to
+    // orbiting, making the mode change feel like it half-applied.
+    this.stopMomentum();
+    this.panMode = !!on;
+    const mb = THREE.MOUSE;
+    // In pan mode the primary button pans and the secondary rotates; otherwise
+    // the stock mapping. Touch follows suit: one finger pans, two still rotate.
+    this.controls.mouseButtons = on
+      ? { LEFT: mb.PAN, MIDDLE: mb.DOLLY, RIGHT: mb.ROTATE }
+      : { LEFT: mb.ROTATE, MIDDLE: mb.DOLLY, RIGHT: mb.PAN };
+    this.controls.touches = on
+      ? { ONE: THREE.TOUCH.PAN, TWO: THREE.TOUCH.DOLLY_ROTATE }
+      : { ONE: THREE.TOUCH.ROTATE, TWO: THREE.TOUCH.DOLLY_PAN };
+    // Screen-space panning keeps the drag in the horizontal plane rather than
+    // sliding along the camera's tilted local axes — same reason as panBy.
+    this.controls.screenSpacePanning = false;
+    return this.panMode;
   },
 
   flyTo(lon, lat, dist = 22, dur = 1400) {

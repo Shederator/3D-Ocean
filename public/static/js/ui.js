@@ -260,6 +260,14 @@ export function buildUI(state, actions) {
     </svg>
   </button>
 
+  <!-- Pan toggle, stacked directly under the compass so the two view controls
+       read as one cluster. The button IS the drag-to-pan switch — it arms
+       left-drag panning directly rather than opening a panel of its own. -->
+  <button id="pan-btn" title="Drag to pan (V) — left button moves the map"
+          aria-label="Drag to pan" aria-pressed="false">
+    <i class="fa-solid fa-up-down-left-right" aria-hidden="true"></i>
+  </button>
+
   <aside id="analysis-panel" class="surface">
     <div class="pnl-head">
       <h3 id="ana-title">Analysis</h3>
@@ -614,6 +622,11 @@ export function buildUI(state, actions) {
   $('modal-scrim').addEventListener('click', e => { if (e.target.id === 'modal-scrim') e.target.classList.remove('open'); });
   $('compass').onclick = () => actions.resetView();
 
+  // ------------------------------------------------------------------- pan
+  // The button is the control itself: one click arms left-drag panning, so
+  // recentring is done by dragging the map rather than through a sub-panel.
+  $('pan-btn').onclick = () => actions.togglePanDrag();
+
   $('insp-tabs').addEventListener('click', e => {
     const t = e.target.closest('.itab'); if (!t) return;
     document.querySelectorAll('.itab').forEach(x => x.classList.remove('active'));
@@ -634,6 +647,18 @@ export function buildUI(state, actions) {
       $('hazard-panel').classList.remove('open'); $('btn-hazard').classList.remove('active');
       actions.setAnalysisMode(null);
       $('modal-scrim').classList.remove('open');
+      // Escape also disarms drag-to-pan, restoring left-drag to orbit. Guarded
+      // so Escape stays silent (no toast) when pan mode was never armed.
+      if (document.getElementById('pan-btn').getAttribute('aria-pressed') === 'true') {
+        actions.togglePanDrag(false);
+      }
+    }
+    // SHIFT+arrows pan the map. Checked BEFORE the bare arrows, which step the
+    // timeline — otherwise Shift+Right matches ArrowRight first and scrubs time.
+    else if (e.shiftKey && e.key.startsWith('Arrow')) {
+      e.preventDefault();
+      const d = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
+      if (d) actions.pan(d[0], d[1]);
     }
     else if (e.key === 'ArrowRight') actions.stepTime(1);
     else if (e.key === 'ArrowLeft') actions.stepTime(-1);
@@ -646,6 +671,9 @@ export function buildUI(state, actions) {
     else if (e.key === 'p' || e.key === 'P') actions.setAnalysisMode('point');
     else if (e.key === 't' || e.key === 'T') actions.setAnalysisMode('transect');
     else if (e.key === 'r' || e.key === 'R') actions.setAnalysisMode('area');
+    // Pan. 'v' (view) because p/t/r are analysis tools and the arrow keys are
+    // already the timeline; SHIFT+arrows pan without stealing that binding.
+    else if (e.key === 'v' || e.key === 'V') $('pan-btn').click();
   });
 
   return UI;
@@ -1060,6 +1088,9 @@ function showHelp() {
     <h4>Controls</h4>
     <p><span class="kbd">drag</span> orbit · <span class="kbd">right-drag</span> pan · <span class="kbd">scroll</span> zoom · <span class="kbd">click</span> a platform to inspect<br/>
     <span class="kbd">Space</span> play/pause · <span class="kbd">←</span><span class="kbd">→</span> pentad · <span class="kbd">[</span><span class="kbd">]</span> depth · <span class="kbd">1–5</span> variables · <span class="kbd">A</span> anomaly · <span class="kbd">/</span> search · <span class="kbd">G</span> tour</p>
+    <h4>Panning &amp; recentring</h4>
+    <p>The <b>pan button</b> under the compass arms drag-to-pan: click it once and the left mouse button moves the map instead of orbiting it (right button still orbits). Click again, or press <span class="kbd">Esc</span>, to go back to orbiting. You can also nudge the centre with <b>Shift</b>+arrows, where the step scales with zoom so one nudge always covers the same share of the screen.</p>
+    <p><span class="kbd">V</span> drag to pan · <span class="kbd">Shift</span>+<span class="kbd">←</span><span class="kbd">→</span><span class="kbd">↑</span><span class="kbd">↓</span> pan · the compass resets the view</p>
     <h4>Technology</h4>
     <p>Three.js WebGL2 volumetrics &amp; GPU field shaders · real ETOPO bathymetry grid · marching-cubes isosurfaces · CPU particle advection for currents · zero client-side install. Swapping in real NetCDF/OPeNDAP endpoints changes no UI code.</p>
     <h4>Prototype notice</h4>

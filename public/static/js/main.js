@@ -3,7 +3,7 @@
 // ============================================================================
 import * as THREE from 'three';
 import {
-  VARIABLES, VAR_INDEX, TIME, tNorm, fieldSampleJS, toGeo, ANOM_PALETTE
+  VARIABLES, VAR_INDEX, TIME, tNorm, fieldSampleJS, toGeo, ANOM_PALETTE, DOMAIN
 } from './ocean-model.js';
 import { Bathy } from './bathy.js';
 import { buildFleet, Fleet } from './instruments.js';
@@ -33,6 +33,14 @@ const state = {
   isoValue: 20, isoDirty: true, section: 'somali',
   cmapAt(t) { return evalColormap(this.palette, t, this.reversed); }
 };
+
+// One D-pad press moves the map centre by this fraction of the viewport height.
+// Scaled by distance inside Scene.panBy, so the nudge feels identical at every
+// zoom; 0.18 is large enough to make progress, small enough to stay orienting.
+const PAN_STEP = 0.18;
+
+const fmtLonLat = (lon, lat) =>
+  `${Math.abs(lat).toFixed(1)}°${lat >= 0 ? 'N' : 'S'} ${Math.abs(lon).toFixed(1)}°${lon >= 0 ? 'E' : 'W'}`;
 
 const SECTIONS = {
   somali: [[41, 9], [78, 9]],
@@ -254,6 +262,36 @@ const actions = {
   reinspect() { if (state.selected) renderInspector(UI, state.selected); },
   flyTo(lon, lat, dist) { Scene.flyTo(lon, lat, dist); },
   resetView() { Scene.flyTo(74, 2, 105, 1500); },
+
+  // ---------------------------------------------------- pan / recentre
+  /** Nudge the map centre by a fraction of the viewport (screen-relative). */
+  pan(dx, dz) { Scene.panBy(dx * PAN_STEP, dz * PAN_STEP); },
+  /** Recentre without disturbing the current distance or bearing. */
+  centerOn(lon, lat) {
+    Scene.centerOn(lon, lat);
+    toast(`Centred on ${fmtLonLat(lon, lat)}`, 'fa-crosshairs');
+  },
+  /** Recentre on the whole domain, keeping the user's distance and bearing. */
+  centerHome() {
+    Scene.centerOn(DOMAIN.cx - 1, DOMAIN.cz + 5);
+    toast('Centred on full domain', 'fa-crosshairs');
+  },
+  /** Arm/disarm drag-to-pan on the primary mouse button. */
+  togglePanDrag(force) {
+    const on = force === undefined ? !Scene.panMode : !!force;
+    Scene.setPanMode(on);
+    document.getElementById('gl').classList.toggle('pan-cursor', on);
+    // The corner button IS the switch, so it carries the pressed state.
+    const b = document.getElementById('pan-btn');
+    if (b) {
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    }
+    toast(on ? 'Drag to pan — left button moves the map'
+             : 'Drag to orbit — right button pans',
+      on ? 'fa-hand' : 'fa-rotate');
+    return on;
+  },
   startTour() { tour.start(); }
 };
 
