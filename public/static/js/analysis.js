@@ -20,8 +20,11 @@ import {
 } from './ocean-model.js';
 import { Bathy } from './bathy.js';
 import { Scene } from './scene.js';
-import { drawProfile, drawTimeSeries, drawHistogram, drawSection2D } from './charts.js';
-import { downloadCSV } from './export.js';
+import {
+  drawProfile, drawTimeSeries, drawHistogram, drawSection2D,
+  drawAlongTrack, bindSectionHover
+} from './charts.js';
+import { downloadCSV, downloadCanvasPNG } from './export.js';
 import { toast } from './ui.js';
 
 const R_EARTH = 6371;
@@ -198,6 +201,27 @@ export const Analysis = {
     const line = new THREE.Line(lineGeo, new THREE.LineBasicMaterial({
       color: 0x6bd4dd, transparent: true, opacity: 0.95 }));
     this.group.add(line);
+    // endpoint pins + A/B labels so the section chart maps to the scene
+    for (const [x, z, tag] of [[ax, az, 'A'], [bx, bz, 'B']]) {
+      const pin = new THREE.Mesh(new THREE.SphereGeometry(0.22, 12, 8),
+        new THREE.MeshBasicMaterial({ color: 0x6bd4dd }));
+      pin.position.set(x, 0.32, z);
+      this.group.add(pin);
+      if (Scene.makeTextSprite) {
+        const lbl = Scene.makeTextSprite(tag, {
+          size: 34, color: '#9fe7ee', weight: 800, bg: 'rgba(11,14,20,0.85)' });
+        lbl.position.set(x, 1.35, z);
+        this.group.add(lbl);
+      }
+    }
+    // direction ticks along the line every ~1/6 of its length
+    for (let i = 1; i < 6; i++) {
+      const s = i / 6;
+      const t = new THREE.Mesh(new THREE.SphereGeometry(0.09, 8, 6),
+        new THREE.MeshBasicMaterial({ color: 0x3fb8c4, transparent: true, opacity: 0.75 }));
+      t.position.set(ax + (bx - ax) * s, 0.3, az + (bz - az) * s);
+      this.group.add(t);
+    }
   },
 
   drawArea() {
@@ -304,7 +328,8 @@ export const Analysis = {
       </table>
       <div class="ana-actions">
         <button class="mini-btn" id="ana-exp-prof"><i class="fa-solid fa-download"></i> Profile CSV</button>
-        <button class="mini-btn" id="ana-exp-series"><i class="fa-solid fa-download"></i> Time series CSV</button>
+        <button class="mini-btn" id="ana-exp-series"><i class="fa-solid fa-download"></i> Series CSV</button>
+        <button class="mini-btn" id="ana-exp-ppng"><i class="fa-solid fa-image"></i> PNG</button>
       </div>
       <div class="note-box"><i class="fa-solid fa-crosshairs"></i>In production this query hits the <b>OPeNDAP point-extraction endpoint</b> (<code>/api/point?lon&lat&var</code>) against the NetCDF archive — same response schema.</div>`;
 
@@ -339,6 +364,12 @@ export const Analysis = {
         [`VARUNA annual cycle`, `position: ${fmtLL(lon, lat)}`, `depth: ${Math.round(dHere)} m`]);
       toast('Time-series CSV downloaded', 'fa-download');
     };
+    document.getElementById('ana-exp-ppng').onclick = () => {
+      downloadCanvasPNG(document.getElementById('ana-prof'),
+        `varuna_profile_${state.varId}_${lat.toFixed(2)}N_${lon.toFixed(2)}E.png`,
+        `${v.name} profile · ${fmtLL(lon, lat)} · pentad ${state.timeIdx + 1}/73`);
+      toast('Profile PNG downloaded', 'fa-image');
+    };
   },
 
   // ----- TRANSECT -------------------------------------------------------------
@@ -364,21 +395,28 @@ export const Analysis = {
       </div>
       <div class="chart-block">
         <div class="chart-title">${v.name} section <span class="lgd" id="ana-sec-range"></span></div>
-        <canvas class="chart-canvas" id="ana-section" style="height:190px"></canvas>
+        <canvas class="chart-canvas hoverable" id="ana-section"></canvas>
+        <div class="chart-hint"><i class="fa-solid fa-arrow-pointer"></i> hover the section for distance · depth · value</div>
       </div>
       <div class="chart-block">
-        <div class="chart-title">Surface ${v.short} along track</div>
+        <div class="chart-title">Surface ${v.short} along track <span class="lgd"><span><i style="background:${v.color}"></i>2 m</span></span></div>
         <canvas class="chart-canvas" id="ana-surf"></canvas>
+      </div>
+      <div class="chart-block">
+        <div class="chart-title">Seafloor along track</div>
+        <canvas class="chart-canvas" id="ana-floor"></canvas>
       </div>
       <div class="ana-actions">
         <button class="mini-btn" id="ana-exp-sec"><i class="fa-solid fa-download"></i> Section CSV</button>
+        <button class="mini-btn" id="ana-exp-png"><i class="fa-solid fa-image"></i> PNG</button>
         <button class="mini-btn" id="ana-swap"><i class="fa-solid fa-right-left"></i> Swap A↔B</button>
       </div>
       <div class="note-box"><i class="fa-solid fa-scissors"></i>The 3D curtain in the scene follows this exact line. Section grids map to a <b>WCS <code>GetCoverage</code> trajectory subset</b> in the production backend.</div>`;
 
     const bd = (lon, lat) => Bathy.at(lon, lat);
     requestAnimationFrame(() => {
-      const info = drawSection2D(document.getElementById('ana-section'), {
+      const secCanvas = document.getElementById('ana-section');
+      const info = drawSection2D(secCanvas, {
         A, B, dmax, lengthKm: km,
         sample: (lon, lat, d) => {
           if (bd(lon, lat) > -d - 2 || bd(lon, lat) > -4) return null;
@@ -388,16 +426,28 @@ export const Analysis = {
       });
       document.getElementById('ana-sec-range').innerHTML =
         `<span>${v.fmt(info.vmin)} – ${v.fmt(info.vmax)} ${v.unit}</span>`;
-      // surface line chart along track — reuse timeseries renderer style via profile chart flipped
-      const surf = [];
-      for (let i = 0; i <= 72; i++) {
-        const s = i / 72;
+      bindSectionHover(secCanvas, info.geom, { fmt: v.fmt, unit: v.unit });
+      // surface value + seafloor depth along the track
+      const surf = [], floor = [];
+      for (let i = 0; i <= 96; i++) {
+        const s = i / 96;
         const lon = A[0] + (B[0] - A[0]) * s, lat = A[1] + (B[1] - A[1]) * s;
-        surf.push(bd(lon, lat) < -4 ? fieldSampleJS(state.varId, lon, lat, 2, tn, bd(lon, lat), state.anomaly) : NaN);
+        const b = bd(lon, lat);
+        surf.push(b < -4 ? fieldSampleJS(state.varId, lon, lat, 2, tn, b, state.anomaly) : NaN);
+        floor.push(b < -2 ? b : NaN);
       }
-      drawAlongTrack(document.getElementById('ana-surf'), surf, { color: v.color, fmt: v.fmt, km });
+      drawAlongTrack(document.getElementById('ana-surf'), surf,
+        { color: v.color, fmt: v.fmt, km, unit: v.unit });
+      drawAlongTrack(document.getElementById('ana-floor'), floor,
+        { color: '#7fa8cc', fmt: x => (Math.abs(x) >= 1000 ? (Math.abs(x) / 1000).toFixed(1) + 'k' : String(Math.round(Math.abs(x)))), km, height: 76, unit: 'm' });
     });
 
+    document.getElementById('ana-exp-png').onclick = () => {
+      downloadCanvasPNG(document.getElementById('ana-section'),
+        `varuna_section_${state.varId}.png`,
+        `${v.name} section · ${fmtLL(A[0], A[1])} → ${fmtLL(B[0], B[1])} · ${Math.round(km)} km · pentad ${state.timeIdx + 1}/73`);
+      toast('Section PNG downloaded', 'fa-image');
+    };
     document.getElementById('ana-exp-sec').onclick = () => {
       const rows = [];
       const NXe = 60, NZe = 30;
@@ -503,6 +553,7 @@ export const Analysis = {
       <div class="ana-actions">
         <button class="mini-btn" id="ana-exp-area"><i class="fa-solid fa-download"></i> Grid CSV</button>
         <button class="mini-btn" id="ana-exp-cyc"><i class="fa-solid fa-download"></i> Annual CSV</button>
+        <button class="mini-btn" id="ana-exp-apng"><i class="fa-solid fa-image"></i> PNG</button>
       </div>
       <div class="note-box"><i class="fa-solid fa-vector-square"></i>Regional aggregates map to a <b>WCS bounding-box <code>GetCoverage</code></b> + server-side reduction in the production backend.</div>`;
 
@@ -535,40 +586,13 @@ export const Analysis = {
         [`VARUNA area-mean annual cycle`, `bbox: ${lon0.toFixed(2)},${lat0.toFixed(2)},${lon1.toFixed(2)},${lat1.toFixed(2)}`, `depth: ${Math.round(dHere)} m`]);
       toast('Annual-cycle CSV downloaded', 'fa-download');
     };
+    document.getElementById('ana-exp-apng').onclick = () => {
+      downloadCanvasPNG(document.getElementById('ana-cyc'),
+        `varuna_area_annual_${state.varId}.png`,
+        `${v.name} area-mean annual cycle · ${fmtLL(lon0, lat0)} → ${fmtLL(lon1, lat1)} · ${Math.round(dHere)} m`);
+      toast('Annual-cycle PNG downloaded', 'fa-image');
+    };
   }
 };
 
-/** simple along-track line chart with NaN gaps */
-function drawAlongTrack(canvas, values, { color = '#3fb8c4', fmt = v => v.toFixed(1), km = 0 } = {}) {
-  const dpr = Math.min(devicePixelRatio || 1, 2);
-  const w = canvas.clientWidth || 300, h = 90;
-  canvas.style.height = h + 'px';
-  canvas.width = w * dpr; canvas.height = h * dpr;
-  const ctx = canvas.getContext('2d');
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  ctx.clearRect(0, 0, w, h);
-  const padL = 42, padR = 8, padT = 6, padB = 16;
-  const pw = w - padL - padR, ph = h - padT - padB;
-  const valid = values.filter(v => isFinite(v));
-  if (!valid.length) return;
-  let mn = Math.min(...valid), mx = Math.max(...valid);
-  const pad = (mx - mn) * 0.1 || 0.5; mn -= pad; mx += pad;
-  const X = i => padL + (i / (values.length - 1)) * pw;
-  const Y = v => padT + (1 - (v - mn) / (mx - mn)) * ph;
-  ctx.font = '10px "JetBrains Mono", monospace';
-  ctx.strokeStyle = 'rgba(255,255,255,0.22)'; ctx.strokeRect(padL, padT, pw, ph);
-  ctx.fillStyle = '#6d7787';
-  ctx.textAlign = 'right'; ctx.fillText(fmt(mx), padL - 4, padT + 9);
-  ctx.fillText(fmt(mn), padL - 4, padT + ph);
-  ctx.textAlign = 'left'; ctx.fillText('A', padL + 3, h - 4);
-  ctx.textAlign = 'right'; ctx.fillText('B', padL + pw - 3, h - 4);
-  ctx.strokeStyle = color; ctx.lineWidth = 1.8;
-  ctx.beginPath();
-  let pen = false;
-  values.forEach((v, i) => {
-    if (!isFinite(v)) { pen = false; return; }
-    const x = X(i), y = Y(v);
-    if (!pen) { ctx.moveTo(x, y); pen = true; } else ctx.lineTo(x, y);
-  });
-  ctx.stroke();
-}
+
