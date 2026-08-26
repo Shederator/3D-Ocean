@@ -285,8 +285,8 @@ export function drawTimeSeries(canvas, values, { color = '#3fb8c4', unit = '', m
   if (unit) { ctx.fillStyle = TXT; ctx.textAlign = 'right'; ctx.fillText(unit, padL + pw - 4, padT + 11); }
 }
 
-/** Histogram of sampled values */
-export function drawHistogram(canvas, values, { color = '#3fb8c4', bins = 14, height = 110, fmt = fmtNum } = {}) {
+/** Histogram of sampled values, with mean and ±1σ markers */
+export function drawHistogram(canvas, values, { color = '#3fb8c4', bins = 16, height = 112, fmt = fmtNum } = {}) {
   const { ctx, w, h } = setupCanvas(canvas, height);
   const padL = 10, padR = 10, padT = 8, padB = 20;
   const pw = w - padL - padR, ph = h - padT - padB;
@@ -294,37 +294,53 @@ export function drawHistogram(canvas, values, { color = '#3fb8c4', bins = 14, he
   let mn = Math.min(...values), mx = Math.max(...values);
   if (mx - mn < 1e-9) { mn -= 0.5; mx += 0.5; }
   const counts = new Array(bins).fill(0);
+  let sum = 0, sum2 = 0;
   for (const v of values) {
     const b = Math.min(bins - 1, Math.floor((v - mn) / (mx - mn) * bins));
-    counts[b]++;
+    counts[b]++; sum += v; sum2 += v * v;
   }
+  const mean = sum / values.length;
+  const std = Math.sqrt(Math.max(0, sum2 / values.length - mean * mean));
   const cmax = Math.max(...counts);
   const bw = pw / bins;
+  const Xv = v => padL + (v - mn) / (mx - mn) * pw;
   ctx.font = FONT;
+  // ±1σ band behind the bars
+  ctx.fillStyle = 'rgba(255,255,255,0.045)';
+  ctx.fillRect(Math.max(padL, Xv(mean - std)), padT,
+    Math.min(padL + pw, Xv(mean + std)) - Math.max(padL, Xv(mean - std)), ph);
   for (let b = 0; b < bins; b++) {
     const bh = (counts[b] / cmax) * ph;
     ctx.fillStyle = color + 'cc';
     ctx.fillRect(padL + b * bw + 1, padT + ph - bh, bw - 2, bh);
   }
+  // mean line
+  ctx.strokeStyle = 'rgba(255,255,255,0.55)'; ctx.setLineDash([3, 3]);
+  ctx.beginPath(); ctx.moveTo(Xv(mean), padT); ctx.lineTo(Xv(mean), padT + ph); ctx.stroke();
+  ctx.setLineDash([]);
   ctx.strokeStyle = AXIS; ctx.strokeRect(padL, padT, pw, ph);
   ctx.fillStyle = TXT;
   ctx.textAlign = 'left'; ctx.fillText(fmt(mn), padL, h - 6);
   ctx.textAlign = 'right'; ctx.fillText(fmt(mx), padL + pw, h - 6);
-  ctx.textAlign = 'center'; ctx.fillText(`n=${values.length}`, padL + pw / 2, h - 6);
+  ctx.textAlign = 'center'; ctx.fillText(`x̄=${fmt(mean)} · σ=${fmt(std)} · n=${values.length}`, padL + pw / 2, h - 6);
 }
 
 /**
  * 2D vertical-section curtain (distance × depth), filled with the colormap.
  * sample(lon, lat, d) → value | null (null = below seafloor).
+ *
+ * Renders the sampled grid into an offscreen canvas and drawImage()s it into
+ * the plot rectangle — unlike putImageData (which ignores the HiDPI transform
+ * and painted the curtain off-centre at a fraction of the frame), drawImage
+ * honours the DPR scale, so the heatmap always fills the axes exactly.
  */
 export function drawSection2D(canvas, { A, B, sample, cmap, dmax = 2000, lengthKm = 0,
-  height = 190, fmt = fmtNum, nx = 130, nz = 68 } = {}) {
+  height = 200, fmt = fmtNum, nx = 150, nz = 80 } = {}) {
   const { ctx, w, h } = setupCanvas(canvas, height);
   const padL = 42, padR = 10, padT = 8, padB = 20;
   const pw = w - padL - padR, ph = h - padT - padB;
-  const img = ctx.createImageData(Math.max(2, Math.round(pw)), Math.max(2, Math.round(ph)));
-  const iw = img.width, ih = img.height;
-  // sample coarse grid, then nearest-cell fill (fast + crisp)
+
+  // ---- sample the section grid -------------------------------------------
   const grid = new Float32Array(nx * nz);
   const wet = new Uint8Array(nx * nz);
   let vmin = Infinity, vmax = -Infinity;
@@ -342,35 +358,253 @@ export function drawSection2D(canvas, { A, B, sample, cmap, dmax = 2000, lengthK
     }
   }
   if (vmin > vmax) { vmin = 0; vmax = 1; }
-  for (let py = 0; py < ih; py++) {
-    const k = Math.min(nz - 1, Math.round((py / (ih - 1)) * (nz - 1)));
-    for (let px = 0; px < iw; px++) {
-      const i = Math.min(nx - 1, Math.round((px / (iw - 1)) * (nx - 1)));
-      const gi = k * nx + i, o = (py * iw + px) * 4;
-      if (!wet[gi]) { // seafloor / land
-        img.data[o] = 16; img.data[o + 1] = 19; img.data[o + 2] = 26; img.data[o + 3] = 255;
-        continue;
-      }
-      const t = (grid[gi] - vmin) / (vmax - vmin || 1e-9);
+
+  // ---- paint: data layer (dry cells inherit last wet value so bilinear
+  //      smoothing never bleeds seafloor darkness into the water column),
+  //      then a crisp seafloor mask on top --------------------------------
+  const off = document.createElement('canvas');
+  off.width = nx; off.height = nz;
+  const octx = off.getContext('2d');
+  const img = octx.createImageData(nx, nz);
+  for (let i = 0; i < nx; i++) {
+    let lastWet = -1;
+    for (let k = 0; k < nz; k++) {
+      const gi = k * nx + i, o = gi * 4;
+      const useGi = wet[gi] ? gi : (lastWet >= 0 ? lastWet : -1);
+      if (wet[gi]) lastWet = gi;
+      if (useGi < 0) { img.data[o] = 15; img.data[o + 1] = 18; img.data[o + 2] = 25; img.data[o + 3] = 255; continue; }
+      const t = (grid[useGi] - vmin) / (vmax - vmin || 1e-9);
       const [r, g, b] = cmap(Math.min(1, Math.max(0, t)));
       img.data[o] = r; img.data[o + 1] = g; img.data[o + 2] = b; img.data[o + 3] = 255;
     }
   }
-  ctx.putImageData(img, padL, padT);
-  // axes
+  octx.putImageData(img, 0, 0);
+
+  const mask = document.createElement('canvas');
+  mask.width = nx; mask.height = nz;
+  const mctx = mask.getContext('2d');
+  const mimg = mctx.createImageData(nx, nz);
+  for (let gi = 0; gi < nx * nz; gi++) {
+    const o = gi * 4;
+    if (!wet[gi]) { mimg.data[o] = 13; mimg.data[o + 1] = 16; mimg.data[o + 2] = 22; mimg.data[o + 3] = 255; }
+  }
+  mctx.putImageData(mimg, 0, 0);
+
+  ctx.save();
+  ctx.beginPath(); ctx.rect(padL, padT, pw, ph); ctx.clip();
+  ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(off, padL, padT, pw, ph);
+  ctx.drawImage(mask, padL, padT, pw, ph);
+  // faint depth gridlines over the curtain
+  ctx.strokeStyle = 'rgba(255,255,255,0.07)'; ctx.lineWidth = 1;
+  for (const td of niceTicks(0, dmax, 4)) {
+    if (td <= 0 || td >= dmax) continue;
+    const y = padT + (td / dmax) * ph;
+    ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(padL + pw, y); ctx.stroke();
+  }
+  ctx.restore();
+
+  // ---- axes ----------------------------------------------------------------
   ctx.font = FONT; ctx.strokeStyle = AXIS; ctx.strokeRect(padL, padT, pw, ph);
   ctx.fillStyle = TXT;
   for (const td of niceTicks(0, dmax, 4)) {
     const y = padT + (td / dmax) * ph;
     ctx.textAlign = 'right'; ctx.fillText(td >= 1000 ? (td / 1000) + 'k' : String(Math.round(td)), padL - 4, y + 3);
   }
+  // distance ticks in km along the bottom
+  ctx.textAlign = 'center';
+  for (const tk of niceTicks(0, lengthKm, 4)) {
+    if (tk < 0 || tk > lengthKm) continue;
+    const x = padL + (tk / (lengthKm || 1)) * pw;
+    if (x < padL + 16 || x > padL + pw - 16) continue;   // keep clear of A/B labels
+    ctx.strokeStyle = AXIS;
+    ctx.beginPath(); ctx.moveTo(x, padT + ph); ctx.lineTo(x, padT + ph + 3); ctx.stroke();
+    ctx.fillText(String(Math.round(tk)), x, h - 6);
+  }
+  ctx.fillStyle = '#9aa6b6';
   ctx.textAlign = 'left'; ctx.fillText('A', padL + 3, h - 6);
   ctx.textAlign = 'right'; ctx.fillText('B', padL + pw - 3, h - 6);
-  ctx.textAlign = 'center';
-  ctx.fillText(`${Math.round(lengthKm)} km`, padL + pw / 2, h - 6);
+  ctx.fillStyle = TXT;
   ctx.save(); ctx.translate(9, padT + ph / 2); ctx.rotate(-Math.PI / 2);
-  ctx.fillText('Depth (m)', 0, 0); ctx.restore();
-  return { vmin, vmax };
+  ctx.textAlign = 'center'; ctx.fillText('Depth (m)', 0, 0); ctx.restore();
+
+  return {
+    vmin, vmax,
+    geom: { padL, padT, pw, ph, dmax, km: lengthKm, grid, wet, nx, nz, A, B }
+  };
+}
+
+/** Shared floating tooltip element for chart hover readouts */
+let _tipEl = null;
+function chartTip() {
+  if (!_tipEl) {
+    _tipEl = document.createElement('div');
+    _tipEl.className = 'chart-tip';
+    document.body.appendChild(_tipEl);
+  }
+  return _tipEl;
+}
+
+/**
+ * Live hover readout for a section chart: distance · depth · value (+lat/lon).
+ * Re-bindable: assigning to on* handlers replaces any previous binding.
+ */
+export function bindSectionHover(canvas, geom, { fmt = fmtNum, unit = '' } = {}) {
+  const tip = chartTip();
+  canvas.onpointermove = e => {
+    const r = canvas.getBoundingClientRect();
+    const x = e.clientX - r.left, y = e.clientY - r.top;
+    const { padL, padT, pw, ph, dmax, km, grid, wet, nx, nz, A, B } = geom;
+    if (x < padL || x > padL + pw || y < padT || y > padT + ph) { tip.style.display = 'none'; return; }
+    const s = (x - padL) / pw, dz = (y - padT) / ph;
+    const i = Math.min(nx - 1, Math.round(s * (nx - 1)));
+    const k = Math.min(nz - 1, Math.round(dz * (nz - 1)));
+    const gi = k * nx + i;
+    const lon = A[0] + (B[0] - A[0]) * s, lat = A[1] + (B[1] - A[1]) * s;
+    const ll = `${Math.abs(lat).toFixed(1)}°${lat >= 0 ? 'N' : 'S'} ${Math.abs(lon).toFixed(1)}°E`;
+    tip.innerHTML = wet[gi]
+      ? `<b>${fmt(grid[gi])}${unit ? ' ' + unit : ''}</b><span>${Math.round(s * km)} km · ${Math.round(dz * dmax)} m · ${ll}</span>`
+      : `<b>seafloor</b><span>${Math.round(s * km)} km · ${ll}</span>`;
+    tip.style.display = 'block';
+    tip.style.left = Math.min(innerWidth - 190, e.clientX + 14) + 'px';
+    tip.style.top = Math.max(6, e.clientY - 44) + 'px';
+  };
+  canvas.onpointerleave = () => { chartTip().style.display = 'none'; };
+}
+
+/**
+ * Along-track surface line chart with km axis, gradient fill and NaN gaps.
+ * Moved here from analysis.js so every panel shares one implementation.
+ */
+export function drawAlongTrack(canvas, values, { color = '#3fb8c4', fmt = fmtNum, km = 0, height = 96, unit = '' } = {}) {
+  const { ctx, w, h } = setupCanvas(canvas, height);
+  const padL = 42, padR = 8, padT = 7, padB = 17;
+  const pw = w - padL - padR, ph = h - padT - padB;
+  const valid = values.filter(v => isFinite(v));
+  if (!valid.length) return;
+  let mn = Math.min(...valid), mx = Math.max(...valid);
+  const pad = (mx - mn) * 0.12 || 0.5; mn -= pad; mx += pad;
+  const X = i => padL + (i / (values.length - 1)) * pw;
+  const Y = v => padT + (1 - (v - mn) / (mx - mn)) * ph;
+  ctx.font = FONT;
+  // grid + y ticks
+  for (const tv of niceTicks(mn, mx, 3)) {
+    ctx.strokeStyle = GRID;
+    ctx.beginPath(); ctx.moveTo(padL, Y(tv)); ctx.lineTo(padL + pw, Y(tv)); ctx.stroke();
+    ctx.fillStyle = TXT; ctx.textAlign = 'right'; ctx.fillText(fmt(tv), padL - 4, Y(tv) + 3);
+  }
+  // km ticks
+  ctx.textAlign = 'center';
+  for (const tk of niceTicks(0, km, 4)) {
+    if (tk < 0 || tk > km) continue;
+    const x = padL + (tk / (km || 1)) * pw;
+    if (x < padL + 14 || x > padL + pw - 14) continue;
+    ctx.strokeStyle = GRID;
+    ctx.beginPath(); ctx.moveTo(x, padT); ctx.lineTo(x, padT + ph); ctx.stroke();
+    ctx.fillStyle = TXT; ctx.fillText(String(Math.round(tk)), x, h - 5);
+  }
+  ctx.strokeStyle = AXIS; ctx.strokeRect(padL, padT, pw, ph);
+  ctx.fillStyle = '#9aa6b6';
+  ctx.textAlign = 'left'; ctx.fillText('A', padL + 3, h - 5);
+  ctx.textAlign = 'right'; ctx.fillText('B', padL + pw - 3, h - 5);
+  if (unit) { ctx.fillStyle = TXT; ctx.textAlign = 'right'; ctx.fillText(unit, padL + pw - 4, padT + 10); }
+  // gradient fill under each continuous run, then the line
+  const grad = ctx.createLinearGradient(0, padT, 0, padT + ph);
+  grad.addColorStop(0, color + '30'); grad.addColorStop(1, color + '05');
+  let run = [];
+  const flush = () => {
+    if (run.length < 2) { run = []; return; }
+    ctx.beginPath();
+    run.forEach(([x, y], j) => j === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y));
+    ctx.lineTo(run[run.length - 1][0], padT + ph); ctx.lineTo(run[0][0], padT + ph);
+    ctx.closePath(); ctx.fillStyle = grad; ctx.fill();
+    ctx.beginPath();
+    run.forEach(([x, y], j) => j === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y));
+    ctx.strokeStyle = color; ctx.lineWidth = 1.8; ctx.stroke();
+    run = [];
+  };
+  values.forEach((v, i) => { isFinite(v) ? run.push([X(i), Y(v)]) : flush(); });
+  flush();
+  // min / max markers
+  const iMax = values.indexOf(Math.max(...valid)), iMin = values.indexOf(Math.min(...valid));
+  for (const [idx, lbl] of [[iMax, 'max'], [iMin, 'min']]) {
+    if (idx < 0) continue;
+    ctx.fillStyle = '#fff';
+    ctx.beginPath(); ctx.arc(X(idx), Y(values[idx]), 2.4, 0, 7); ctx.fill();
+    ctx.strokeStyle = color; ctx.lineWidth = 1; ctx.stroke();
+  }
+}
+
+/**
+ * Mini geographic track map for a platform (Argo trajectory / glider path).
+ * bathyAt(lon,lat) → elevation (negative = ocean) supplies the land/sea base.
+ */
+export function drawTrackMap(canvas, { track, lon, lat, bathyAt, color = '#e0975f', height = 150 } = {}) {
+  const { ctx, w, h } = setupCanvas(canvas, height);
+  const pts = (track || []).map(p => [p.lon, p.lat]);
+  pts.push([lon, lat]);
+  let lo0 = Math.min(...pts.map(p => p[0])), lo1 = Math.max(...pts.map(p => p[0]));
+  let la0 = Math.min(...pts.map(p => p[1])), la1 = Math.max(...pts.map(p => p[1]));
+  // pad + enforce aspect matching the canvas so the map is not distorted
+  const padDeg = Math.max(0.6, (lo1 - lo0) * 0.25, (la1 - la0) * 0.25);
+  lo0 -= padDeg; lo1 += padDeg; la0 -= padDeg; la1 += padDeg;
+  const aspC = w / h, aspG = (lo1 - lo0) / (la1 - la0);
+  if (aspG < aspC) { const c = (lo0 + lo1) / 2, half = (la1 - la0) * aspC / 2; lo0 = c - half; lo1 = c + half; }
+  else { const c = (la0 + la1) / 2, half = (lo1 - lo0) / aspC / 2; la0 = c - half; la1 = c + half; }
+  const X = q => (q - lo0) / (lo1 - lo0) * w;
+  const Y = q => (1 - (q - la0) / (la1 - la0)) * h;
+
+  // land / sea base from real bathymetry
+  const cell = 3;
+  for (let py = 0; py < h; py += cell) {
+    for (let px = 0; px < w; px += cell) {
+      const glon = lo0 + (px / w) * (lo1 - lo0);
+      const glat = la1 - (py / h) * (la1 - la0);
+      const b = bathyAt ? bathyAt(glon, glat) : -4000;
+      if (b > -2) ctx.fillStyle = '#232920';
+      else {
+        const t = Math.min(1, -b / 4500);
+        const r = Math.round(16 + 10 * (1 - t)), g = Math.round(26 + 16 * (1 - t)), bl = Math.round(38 + 22 * (1 - t));
+        ctx.fillStyle = `rgb(${r},${g},${bl})`;
+      }
+      ctx.fillRect(px, py, cell, cell);
+    }
+  }
+  // graticule
+  ctx.strokeStyle = 'rgba(255,255,255,0.06)'; ctx.lineWidth = 1; ctx.font = FONT;
+  for (const gl of niceTicks(lo0, lo1, 3)) {
+    ctx.beginPath(); ctx.moveTo(X(gl), 0); ctx.lineTo(X(gl), h); ctx.stroke();
+    ctx.fillStyle = 'rgba(255,255,255,0.28)'; ctx.textAlign = 'left';
+    ctx.fillText(`${Math.abs(gl).toFixed(0)}°E`, X(gl) + 3, h - 5);
+  }
+  for (const gl of niceTicks(la0, la1, 3)) {
+    ctx.beginPath(); ctx.moveTo(0, Y(gl)); ctx.lineTo(w, Y(gl)); ctx.stroke();
+    ctx.fillStyle = 'rgba(255,255,255,0.28)'; ctx.textAlign = 'left';
+    ctx.fillText(`${Math.abs(gl).toFixed(0)}°${gl >= 0 ? 'N' : 'S'}`, 3, Y(gl) - 3);
+  }
+  // trajectory with age fade
+  if (track && track.length > 1) {
+    for (let i = 1; i < track.length; i++) {
+      const a = 0.25 + 0.7 * (i / (track.length - 1));
+      ctx.strokeStyle = color + Math.round(a * 255).toString(16).padStart(2, '0');
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(X(track[i - 1].lon), Y(track[i - 1].lat));
+      ctx.lineTo(X(track[i].lon), Y(track[i].lat));
+      ctx.stroke();
+    }
+    for (let i = 0; i < track.length - 1; i++) {
+      ctx.fillStyle = color + '99';
+      ctx.beginPath(); ctx.arc(X(track[i].lon), Y(track[i].lat), 1.6, 0, 7); ctx.fill();
+    }
+  }
+  // current position
+  ctx.fillStyle = '#fff';
+  ctx.beginPath(); ctx.arc(X(lon), Y(lat), 3.4, 0, 7); ctx.fill();
+  ctx.strokeStyle = color; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.arc(X(lon), Y(lat), 5.6, 0, 7); ctx.stroke();
+  // frame
+  ctx.strokeStyle = AXIS; ctx.strokeRect(0.5, 0.5, w - 1, h - 1);
 }
 
 /** Cyclone intensity timeline: wind (kt) with IMD category bands */

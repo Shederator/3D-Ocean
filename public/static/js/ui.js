@@ -15,7 +15,8 @@ import {
 import { PALETTES, cmapCSS, drawColorbar } from './colormaps.js';
 import { Bathy, PLACES } from './bathy.js';
 import { Fleet, profileStats } from './instruments.js';
-import { drawProfile, drawTS, drawMisfit, drawSpark } from './charts.js';
+import { drawProfile, drawTS, drawMisfit, drawSpark, drawTrackMap } from './charts.js';
+import { downloadCSV, downloadJSON, downloadCanvasPNG } from './export.js';
 
 const KIND_META = {
   argo:    { icon: 'fa-location-crosshairs', color: '#e0975f', name: 'Argo Float' },
@@ -779,6 +780,7 @@ export function renderInspector(UI, inst) {
   const tn = tNorm(state.timeIdx);
 
   if (tab === 'profile') {
+    const trackPts = inst.trajectory || inst.track || null;
     body.innerHTML = `
       <div class="insp-kv">
         <div class="kv"><div class="k">Observed</div><div class="v">${fmtDateY(inst.time)}</div></div>
@@ -789,6 +791,12 @@ export function renderInspector(UI, inst) {
         <div class="stat-cell"><div class="sv">${stats.mld}<small>m</small></div><div class="sk">MLD</div></div>
         <div class="stat-cell"><div class="sv">${stats.tcd}<small>m</small></div><div class="sk">Thermocline</div></div>
       </div>
+      ${trackPts ? `
+      <div class="chart-block">
+        <div class="chart-title">${inst.kind === 'argo' ? `Drift trajectory — last ${trackPts.length} cycles` : 'Mission track'}
+          <span class="lgd"><span><i style="background:${km.color}"></i>path</span><span><i style="background:#fff"></i>now</span></span></div>
+        <canvas class="chart-canvas" id="ch-map"></canvas>
+      </div>` : ''}
       <div class="chart-block">
         <div class="chart-title">Temperature profile <span class="lgd"><span><i style="background:#d98a6a"></i>obs</span></span></div>
         <canvas class="chart-canvas" id="ch-temp"></canvas>
@@ -799,13 +807,27 @@ export function renderInspector(UI, inst) {
       </div>
       ${inst.hasBGC ? `
       <div class="chart-block">
-        <div class="chart-title">BGC — chlorophyll-a &amp; dissolved O₂
-          <span class="lgd"><span><i style="background:#9bb562"></i>Chl</span><span><i style="background:#a294c9"></i>O₂</span></span></div>
-        <canvas class="chart-canvas" id="ch-bgc"></canvas>
+        <div class="chart-title">Chlorophyll-a <span class="lgd"><span><i style="background:#9bb562"></i>mg m⁻³</span></span></div>
+        <canvas class="chart-canvas" id="ch-chl"></canvas>
+      </div>
+      <div class="chart-block">
+        <div class="chart-title">Dissolved oxygen <span class="lgd"><span><i style="background:#a294c9"></i>µmol kg⁻¹</span></span></div>
+        <canvas class="chart-canvas" id="ch-oxy"></canvas>
       </div>` : ''}
+      <div class="ana-actions">
+        <button class="mini-btn" id="insp-exp-csv"><i class="fa-solid fa-download"></i> Profile CSV</button>
+        <button class="mini-btn" id="insp-exp-json"><i class="fa-solid fa-file-code"></i> JSON</button>
+        <button class="mini-btn" id="insp-exp-png"><i class="fa-solid fa-image"></i> PNG</button>
+      </div>
       <div class="note-box"><i class="fa-solid fa-water"></i>Surface ~${stats.sst.toFixed(1)} °C cooling to ${stats.deepT.toFixed(1)} °C at ${inst.maxDepth} m. Sharpest gradient near <b>${stats.tcd} m</b> — compare with the model slice at that depth.</div>
     `;
     requestAnimationFrame(() => {
+      if (trackPts) {
+        drawTrackMap(document.getElementById('ch-map'), {
+          track: trackPts, lon: inst.lon, lat: inst.lat,
+          bathyAt: (lo, la) => Bathy.at(lo, la), color: km.color
+        });
+      }
       drawProfile(document.getElementById('ch-temp'),
         [{ data: inst.profile.map(r => [r.T, r.d]), color: '#d98a6a', width: 2.2, dots: true }],
         { xlabel: '°C', dmax: inst.maxDepth, annotations: [
@@ -815,12 +837,40 @@ export function renderInspector(UI, inst) {
         [{ data: inst.profile.map(r => [r.S, r.d]), color: '#6fb894', width: 2.2, dots: true }],
         { xlabel: 'PSU', dmax: inst.maxDepth });
       if (inst.hasBGC) {
-        const chl = inst.profile.filter(r => r.chl !== undefined);
-        drawProfile(document.getElementById('ch-bgc'),
-          [{ data: chl.map(r => [r.chl / Math.max(...chl.map(x => x.chl)), r.d]), color: '#9bb562', width: 2 },
-           { data: chl.map(r => [r.oxy / 240, r.d]), color: '#a294c9', width: 2 }],
-          { xlabel: 'normalized', dmax: Math.min(1000, inst.maxDepth), vmin: 0, vmax: 1.05 });
+        const bgc = inst.profile.filter(r => r.chl !== undefined);
+        const bgcMax = Math.min(1000, inst.maxDepth);
+        drawProfile(document.getElementById('ch-chl'),
+          [{ data: bgc.map(r => [r.chl, r.d]), color: '#9bb562', width: 2, dots: true, dotEvery: 6 }],
+          { xlabel: 'mg m⁻³', dmax: bgcMax, height: 160 });
+        drawProfile(document.getElementById('ch-oxy'),
+          [{ data: bgc.map(r => [r.oxy, r.d]), color: '#a294c9', width: 2, dots: true, dotEvery: 6 }],
+          { xlabel: 'µmol kg⁻¹', dmax: bgcMax, height: 160 });
       }
+      // exports — real numbers straight from the profile arrays
+      const el = id => document.getElementById(id);
+      if (el('insp-exp-csv')) el('insp-exp-csv').onclick = () => {
+        const hasBGC = inst.hasBGC;
+        const header = ['depth_m', 'temp_degC', 'sal_psu', 'sigma_theta', ...(hasBGC ? ['chl_mgm3', 'oxy_umolkg'] : [])];
+        const rows = inst.profile.map(r => [r.d, r.T, r.S, r.sigma, ...(hasBGC ? [r.chl ?? '', r.oxy ?? ''] : [])]);
+        downloadCSV(`varuna_${inst.kind}_${inst.id}_profile.csv`, header, rows, [
+          `VARUNA platform profile export`, `platform: ${inst.name || inst.label} (${inst.kind})`,
+          `id: ${inst.kind === 'argo' ? 'WMO ' + inst.wmo : inst.id}`,
+          `position: ${fmtLL(inst.lon, inst.lat)}`, `observed: ${inst.time.toISOString()}`,
+          `qc: ${inst.qc} · mode: ${inst.dataMode}`]);
+        toast('Platform profile CSV downloaded', 'fa-download');
+      };
+      if (el('insp-exp-json')) el('insp-exp-json').onclick = () => {
+        const { _group, ...clean } = inst;
+        downloadJSON(`varuna_${inst.kind}_${inst.id}.json`, {
+          schema: 'varuna.platform.v1', exported: new Date().toISOString(), platform: clean });
+        toast('Platform JSON downloaded', 'fa-file-code');
+      };
+      if (el('insp-exp-png')) el('insp-exp-png').onclick = () => {
+        downloadCanvasPNG(document.getElementById('ch-temp'),
+          `varuna_${inst.kind}_${inst.id}_temp.png`,
+          `${inst.name || inst.label} · temperature profile · ${fmtLL(inst.lon, inst.lat)} · ${fmtDateY(inst.time)}`);
+        toast('Profile PNG downloaded', 'fa-image');
+      };
     });
   } else if (tab === 'compare') {
     const rowsT = inst.profile.map(r => ({ d: r.d, misfit: r.T - tempF(inst.lon, inst.lat, r.d, tn) }));

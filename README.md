@@ -23,10 +23,10 @@
 | Depth navigator | 40 stretched z-levels, 2 m – 5 500 m, zone labels (epipelagic → abyssal) |
 | Time | 73 pentads (full annual cycle, monsoon-aware climatology), animated playback, speed control, season bands |
 | Currents | Three toggleable layers sharing one cyan→aqua→cream speed ramp: pencil-stroke flow particles (tapered ribbons, thick head → pointed tail, magnitude-responsive density/length/width), RK2 streamlines with animated direction pulses, and flat 2D dart vector glyphs with a dark underlay for legibility |
-| Observations | Argo floats, gliders, moorings — clickable, with T/S profile charts and obs-vs-model comparison |
-| **Point analysis** (`P`) | Click-to-probe any ocean cell: full-column profile, annual cycle chart, MLD / thermocline depth / TCHP stat strip, all-variables table, 2 CSV exports |
-| **Transect analysis** (`T`) | Draw a custom A→B line: live 3D GPU curtain follows the line, 2D vertical section chart, surface value along track, section CSV, swap A↔B |
-| **Area statistics** (`R`) | Draw a region box: mean / min / max / σ / wet-cell count, distribution histogram, annual cycle of area mean, extrema locations, grid + annual CSVs |
+| Observations | Argo floats, gliders, moorings — clickable, with T/S profile charts, drift-trajectory / mission-track mini-map on real bathymetry, real-unit Chl-a & O₂ profiles, obs-vs-model comparison, and CSV / JSON / PNG export |
+| **Point analysis** (`P`) | Click-to-probe any ocean cell: full-column profile, annual cycle chart, MLD / thermocline depth / TCHP stat strip, all-variables table, 2 CSV exports + chart PNG |
+| **Transect analysis** (`T`) | Draw a custom A→B line: live 3D GPU curtain follows the line (with A/B endpoint pins + labels in the scene), DPR-correct 2D vertical section heatmap with bilinear smoothing, km distance axis and live hover readout (distance · depth · value · lat/lon), surface value + seafloor depth along track, section CSV, section PNG, swap A↔B |
+| **Area statistics** (`R`) | Draw a region box: mean / min / max / σ / wet-cell count, distribution histogram with mean line + ±1σ band, annual cycle of area mean, extrema locations, grid + annual CSVs + chart PNG |
 | **Hazards & prediction** (`H`) | 7 **real IBTrACS cyclone tracks** (MOCHA, BIPARJOY, MICHAUNG, REMAL, DANA, FENGAL, TEJ) rendered in 3D with IMD category colors · demo forecast storm with cone of uncertainty · TCHP (Tropical Cyclone Heat Potential) overlay · 5-type advisory engine (active cyclone, genesis potential, marine heatwave, upwelling/PFZ, monsoon swell) · storm intensity chart with IMD category bands · JSON export |
 | Analysis extras | Interactive colorbar editing, domain statistics, float/region search |
 | Guidance | 12-step guided tour (incl. analysis & hazards), compass, place labels with distance fade |
