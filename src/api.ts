@@ -210,6 +210,172 @@ api.get('/timeseries', async (c) => {
   })
 })
 
+// ============================================================================
+// LIVE observation feed — the "instant" data architecture
+//
+// Problem: fetching the whole live fleet from ERDDAP (Ifremer/OSMC/IOOS)
+// takes minutes — far too slow to ever put a user in front of.
+// Solution: three-tier serving, so the end user always gets an instant answer:
+//   T0  static snapshot  — pre-packed observations.json ships with the app,
+//                          loads in one round-trip at boot (always instant)
+//   T1  edge cache       — /api/live/* responses are cached on the Cloudflare
+//                          edge (Cache API). Cache hits return in ~ms.
+//   T2  background revalidate — on a stale hit the cached copy is returned
+//                          IMMEDIATELY and refreshed upstream via waitUntil()
+//                          (stale-while-revalidate). Only the very first
+//                          request of a cold cache pays upstream latency, and
+//                          the frontend treats that as an optional background
+//                          upgrade — never a blocking load.
+// ============================================================================
+const IFREMER = 'https://erddap.ifremer.fr/erddap/tabledap'
+const LIVE_TTL = 900               // edge cache freshness (s) — 15 min
+const LIVE_SWR = 6 * 3600          // serve-stale window (s) — 6 h
+
+const BOX = 'latitude>=-28&latitude<=30&longitude>=38&longitude<=112'
+
+function isoDaysAgo(n: number): string {
+  return new Date(Date.now() - n * 86400000).toISOString().slice(0, 10) + 'T00:00:00Z'
+}
+
+async function erddapCSV(base: string, query: string, timeoutMs = 25000): Promise<string[][] | null> {
+  // '"' must be %-encoded for ERDDAP's Tomcat
+  const url = base + '?' + encodeURIComponent(query)
+    .replace(/%3D/g, '=').replace(/%26/g, '&').replace(/%2C/g, ',')
+    .replace(/%28/g, '(').replace(/%29/g, ')').replace(/%21/g, '!').replace(/%7E/g, '~')
+  try {
+    const ctl = new AbortController()
+    const timer = setTimeout(() => ctl.abort(), timeoutMs)
+    const r = await fetch(url, { signal: ctl.signal, headers: { 'User-Agent': 'VARUNA live feed' } })
+    clearTimeout(timer)
+    if (!r.ok) return null
+    const text = await r.text()
+    const rows = text.split('\n').filter(l => l.length).map(l => l.split(','))
+    return rows.length > 2 ? rows.slice(2) : null   // drop header + units rows
+  } catch { return null }
+}
+
+/** Cache-first with stale-while-revalidate against the Cloudflare edge cache */
+async function cachedJSON(c: any, cacheKeyPath: string, producer: () => Promise<any>) {
+  const cache = (caches as any).default
+  const key = new Request(new URL(cacheKeyPath, c.req.url).toString())
+  const hit = await cache.match(key)
+  if (hit) {
+    const age = Date.now() - Number(hit.headers.get('x-cached-at') || 0)
+    if (age < LIVE_TTL * 1000) {
+      return new Response(hit.body, hit)                       // fresh hit — instant
+    }
+    if (age < LIVE_SWR * 1000) {
+      // stale hit — return instantly, refresh in the background
+      c.executionCtx?.waitUntil((async () => {
+        try {
+          const data = await producer()
+          if (data) await cache.put(key, jsonResponse(data))
+        } catch { /* keep stale copy */ }
+      })())
+      return new Response(hit.body, hit)
+    }
+  }
+  // cold cache — produce now (first request only), store, return
+  const data = await producer()
+  if (!data) return c.json({ error: 'upstream unavailable', hint: 'static snapshot at /static/data/real/observations.json remains authoritative' }, 502)
+  const res = jsonResponse(data)
+  c.executionCtx?.waitUntil(cache.put(key, res.clone()))
+  return res
+}
+
+function jsonResponse(data: any): Response {
+  return new Response(JSON.stringify(data), {
+    headers: {
+      'content-type': 'application/json; charset=utf-8',
+      'cache-control': `public, max-age=${LIVE_TTL}, stale-while-revalidate=${LIVE_SWR}`,
+      'x-cached-at': String(Date.now())
+    }
+  })
+}
+
+// ---- live fleet index: latest position + time of every active platform ----
+// Slim by design (~30 kB): positions/cycles only, no profiles. The frontend
+// merges it over the static snapshot and lazily hydrates profiles on click.
+api.get('/live/observations', async (c) => {
+  return cachedJSON(c, '/__cache/live-observations', async () => {
+    const since = isoDaysAgo(30)
+    const rows = await erddapCSV(`${IFREMER}/ArgoFloats.csv`,
+      `platform_number,cycle_number,time,latitude,longitude&${BOX}&time>=${since}&distinct()`)
+    if (!rows) return null
+    const latest = new Map<string, string[]>()
+    for (const r of rows) {
+      const prev = latest.get(r[0])
+      if (!prev || r[2] > prev[2]) latest.set(r[0], r)
+    }
+    const argo = [...latest.values()]
+      .sort((a, b) => (a[2] < b[2] ? 1 : -1))
+      .map(r => ({
+        wmo: r[0], cycle: Math.round(parseFloat(r[1])), time: r[2],
+        lat: +parseFloat(r[3]).toFixed(3), lon: +parseFloat(r[4]).toFixed(3)
+      }))
+      .filter(f => isFinite(f.lat) && isFinite(f.lon))
+    return {
+      schema: 'varuna.live.fleet.v1',
+      generated: new Date().toISOString(),
+      window_days: 30,
+      counts: { argo: argo.length },
+      argo,
+      note: 'Slim live index — merge over the static snapshot; hydrate full profiles via /api/live/profile/:wmo',
+      provenance: 'Argo GDAC via erddap.ifremer.fr, complete active fleet, edge-cached (SWR)'
+    }
+  })
+})
+
+// ---- lazy profile hydration: full latest profile of one float on demand ----
+api.get('/live/profile/:wmo', async (c) => {
+  const wmo = c.req.param('wmo').replace(/[^0-9]/g, '')
+  if (!wmo) return bad(c, 'wmo required')
+  return cachedJSON(c, `/__cache/live-profile-${wmo}`, async () => {
+    const fixes = await erddapCSV(`${IFREMER}/ArgoFloats.csv`,
+      `cycle_number,time,latitude,longitude&platform_number="${wmo}"&time>=${isoDaysAgo(45)}&distinct()`)
+    if (!fixes || !fixes.length) return null
+    fixes.sort((a, b) => (a[1] < b[1] ? 1 : -1))
+    const [cyc, t, la, lo] = fixes[0]
+    const raw = await erddapCSV(`${IFREMER}/ArgoFloats.csv`,
+      `pres,temp,psal&platform_number="${wmo}"&cycle_number=${Math.round(parseFloat(cyc))}`)
+    if (!raw) return null
+    // bin to clean levels (same levels as the offline pipeline)
+    const LEVELS = [0, 5, 10, 15, 20, 30, 40, 50, 60, 80, 100, 120, 150, 200, 250, 300,
+      400, 500, 600, 700, 800, 900, 1000, 1200, 1400, 1600, 1800, 2000]
+    const buckets = new Map<number, { T: number[], S: number[] }>()
+    for (const r of raw) {
+      const p = parseFloat(r[0]), T = parseFloat(r[1]), S = parseFloat(r[2])
+      if (!isFinite(p) || !isFinite(T) || p < 0 || p > 2100) continue
+      let k = 0, best = Infinity
+      for (let i = 0; i < LEVELS.length; i++) {
+        const d = Math.abs(LEVELS[i] - p)
+        if (d < best) { best = d; k = i }
+      }
+      if (best > Math.max(6, LEVELS[k] * 0.25)) continue
+      if (!buckets.has(k)) buckets.set(k, { T: [], S: [] })
+      const b = buckets.get(k)!
+      b.T.push(T)
+      if (isFinite(S) && S > 2 && S < 42) b.S.push(S)
+    }
+    const profile = [...buckets.keys()].sort((a, b) => a - b).map(k => {
+      const b = buckets.get(k)!
+      const T = b.T.reduce((s, v) => s + v, 0) / b.T.length
+      const row: any = { d: LEVELS[k], T: +T.toFixed(3) }
+      if (b.S.length) row.S = +(b.S.reduce((s, v) => s + v, 0) / b.S.length).toFixed(3)
+      return row
+    })
+    if (profile.length < 6) return null
+    return {
+      schema: 'varuna.live.profile.v1',
+      wmo, cycle: Math.round(parseFloat(cyc)), time: t,
+      lat: +parseFloat(la).toFixed(3), lon: +parseFloat(lo).toFixed(3),
+      profile,
+      generated: new Date().toISOString(),
+      provenance: `Argo GDAC via erddap.ifremer.fr, float ${wmo} cycle ${cyc}, edge-cached`
+    }
+  })
+})
+
 // --------------------------------------------------------------- hazards
 api.get('/hazards/tracks', async (c) => {
   // serve the real IBTrACS subset shipped as a static asset

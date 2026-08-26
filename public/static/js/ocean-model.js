@@ -28,18 +28,35 @@ export const DOMAIN = {
 // ---------------------------------------------------------------------------
 // TIME — one climatological year, 73 pentads (5-day means).
 // Pentads interpolate the 12 monthly climatology fields (month-centre blend).
+//
+// The year and "now" pentad are computed from the REAL wall clock — never
+// hardcoded. Pentads up to today are the analysis part of the climatological
+// year; pentads after today are the seasonal outlook (same climatology, but
+// the UI labels them as such so no timestamp ever masquerades as observed
+// future data).
 // ---------------------------------------------------------------------------
+const _now = new Date();
+const _year = _now.getUTCFullYear();
+const _yearStart = Date.UTC(_year, 0, 1);
+const _doy = Math.floor((Date.UTC(_year, _now.getUTCMonth(), _now.getUTCDate()) - _yearStart) / 86400000);
 export const TIME = {
   steps: 73,
   stepDays: 5,
-  year: 2026,
-  start: Date.UTC(2026, 0, 1),
-  nowIndex: 47                 // late August — the analysis pentad
+  year: _year,
+  start: _yearStart,
+  nowIndex: Math.max(0, Math.min(72, Math.floor(_doy / 5))),  // today's pentad
+  wallClock: _now.toISOString()
 };
 export function timeOfStep(i) { return new Date(TIME.start + i * TIME.stepDays * 86400000); }
 export function endOfStep(i) { return new Date(TIME.start + (i * TIME.stepDays + 4) * 86400000); }
 /** Normalized year phase (0 = 1 Jan, 1 = 31 Dec) at the centre of pentad i */
 export function tNorm(i) { return (i * TIME.stepDays + 2.5) / 365; }
+/** Is pentad i beyond today's real date (climatological outlook, not analysis)? */
+export function isOutlook(i) { return i > TIME.nowIndex; }
+/** 'analysis' | 'now' | 'outlook' — drives every timestamp label in the UI */
+export function stepPhase(i) {
+  return i < TIME.nowIndex ? 'analysis' : i === TIME.nowIndex ? 'now' : 'outlook';
+}
 
 export const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 export const MONTHS_FULL = ['January', 'February', 'March', 'April', 'May', 'June',

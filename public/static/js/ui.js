@@ -9,7 +9,7 @@
 // ============================================================================
 import {
   VARIABLES, VAR_INDEX, TIME, MONTHS, MONTHS_FULL, MONTH_SPANS, SEASONS,
-  timeOfStep, endOfStep, seasonOfStep, tNorm,
+  timeOfStep, endOfStep, seasonOfStep, tNorm, stepPhase,
   fieldValue, fieldSampleJS, tempF, salF, ANOM_PALETTE
 } from './ocean-model.js';
 import { PALETTES, cmapCSS, drawColorbar } from './colormaps.js';
@@ -21,7 +21,8 @@ import { downloadCSV, downloadJSON, downloadCanvasPNG } from './export.js';
 const KIND_META = {
   argo:    { icon: 'fa-location-crosshairs', color: '#e0975f', name: 'Argo Float' },
   glider:  { icon: 'fa-paper-plane', color: '#d4bc5c', name: 'Underwater Glider' },
-  mooring: { icon: 'fa-anchor', color: '#a294c9', name: 'RAMA Mooring' }
+  mooring: { icon: 'fa-anchor', color: '#a294c9', name: 'RAMA Mooring' },
+  ctd:     { icon: 'fa-arrows-down-to-line', color: '#5fb8b0', name: 'CTD Cast (GO-SHIP)' }
 };
 
 const pad2 = n => String(n).padStart(2, '0');
@@ -171,6 +172,7 @@ export function buildUI(state, actions) {
           <button class="tog on" data-layer="argo"><span class="tog-swatch" style="--sw:var(--argo)"></span><span class="tog-name">Argo floats</span><span class="tog-meta" id="cnt-argo"></span></button>
           <button class="tog on" data-layer="glider"><span class="tog-swatch" style="--sw:var(--glider)"></span><span class="tog-name">Gliders</span><span class="tog-meta" id="cnt-glider"></span></button>
           <button class="tog on" data-layer="mooring"><span class="tog-swatch" style="--sw:var(--mooring)"></span><span class="tog-name">RAMA moorings</span><span class="tog-meta" id="cnt-mooring"></span></button>
+          <button class="tog on" data-layer="ctd"><span class="tog-swatch" style="--sw:#5fb8b0"></span><span class="tog-name">CTD casts</span><span class="tog-meta" id="cnt-ctd"></span></button>
           <button class="tog on" data-layer="labels"><span class="tog-swatch" style="--sw:#7c8798"></span><span class="tog-name">Place labels</span><span class="tog-meta"></span></button>
         </div>
       </section>
@@ -407,6 +409,7 @@ export function buildUI(state, actions) {
   $('cnt-argo').textContent = Fleet.argo.length;
   $('cnt-glider').textContent = Fleet.gliders.length;
   $('cnt-mooring').textContent = Fleet.moorings.length;
+  $('cnt-ctd').textContent = Fleet.ctd.length;
 
   // ------------------------------------------------------- analysis tools
   $('ana-row').addEventListener('click', e => {
@@ -507,6 +510,17 @@ export function buildUI(state, actions) {
     t.style.left = `${m.i0 / (TIME.steps - 1) * 100}%`;
     scrub.appendChild(t);
   }
+  // "today" marker — the boundary between analysis and climatological outlook
+  const nowTick = document.createElement('div');
+  nowTick.className = 'tl-now-tick';
+  nowTick.style.left = `${TIME.nowIndex / (TIME.steps - 1) * 100}%`;
+  nowTick.title = `Today (pentad ${TIME.nowIndex + 1}) — to the right is the climatological outlook`;
+  scrub.appendChild(nowTick);
+  // shaded outlook region beyond today
+  const outlookShade = document.createElement('div');
+  outlookShade.className = 'tl-outlook-shade';
+  outlookShade.style.left = `${TIME.nowIndex / (TIME.steps - 1) * 100}%`;
+  scrub.appendChild(outlookShade);
 
   // Transport --------------------------------------------------------------
   $('tl-play').onclick = () => actions.togglePlay();
@@ -733,12 +747,25 @@ export function refreshTimeUI(UI) {
     ? `${pad2(d0.getUTCDate())}<span class="td-dash">–</span>${pad2(d1.getUTCDate())} ${MONTHS[d1.getUTCMonth()]}`
     : `${fmtDate(d0)}<span class="td-dash">–</span>${fmtDate(d1)}`;
   const tl = UI.$('tl-date');
-  tl.innerHTML = `${range} <span class="td-year">${d0.getUTCFullYear()}</span>`;
-  tl.title = `${seasonOfStep(i)} · pentad ${i + 1}/${TIME.steps} · day ${dayOfYear(i)} of the climatological year`;
+  // Phase badge — pentads after today's REAL date are the seasonal outlook
+  // (climatology projection), never presented as observed/analysed data.
+  const phase = stepPhase(i);
+  const phaseTag = phase === 'outlook'
+    ? '<span class="td-phase outlook" title="Beyond today — climatological seasonal outlook, not observed data">OUTLOOK</span>'
+    : phase === 'now'
+      ? '<span class="td-phase now" title="The current pentad (today)">NOW</span>'
+      : '';
+  tl.innerHTML = `${range} <span class="td-year">${d0.getUTCFullYear()}</span>${phaseTag}`;
+  tl.title = `${seasonOfStep(i)} · pentad ${i + 1}/${TIME.steps} · day ${dayOfYear(i)} · ` +
+    (phase === 'outlook'
+      ? 'climatological outlook — this pentad is after today; fields are the WOA/GODAS/MODIS seasonal expectation'
+      : phase === 'now' ? 'current pentad — latest analysis'
+      : 'climatological analysis of the elapsed year');
 
   const f = i / (TIME.steps - 1);
   UI.$('tl-scrub-fill').style.width = `${f * 100}%`;
   UI.$('tl-scrub-head').style.left = `${f * 100}%`;
+  UI.$('tl-scrub').classList.toggle('in-outlook', phase === 'outlook');
 
   const month = d0.getUTCMonth();
   const season = SEASONS.find(s => month >= s.m0 && month <= s.m1);
@@ -770,7 +797,11 @@ export function renderInspector(UI, inst) {
   UI.$('insp-sub').textContent = `${km.name} · ${inst.kind === 'argo' ? 'WMO ' + inst.wmo : inst.id} · ${fmtLL(inst.lon, inst.lat)}`;
   UI.$('insp-badges').innerHTML = [
     `<span class="badge live">${inst.dataMode?.startsWith('R') ? 'Real-time' : 'Delayed-mode'}</span>`,
-    `<span class="badge">${inst.kind === 'argo' ? 'Cycle ' + inst.cycle : inst.kind === 'glider' ? 'Dive ' + inst.dive : 'Hourly telemetry'}</span>`,
+    `<span class="badge">${inst.kind === 'argo' ? 'Cycle ' + inst.cycle
+      : inst.kind === 'glider' ? 'Dive ' + inst.dive
+      : inst.kind === 'ctd' ? 'Station ' + (inst.station ?? inst.id)
+      : 'Hourly telemetry'}</span>`,
+    inst.kind === 'ctd' && inst.expocode ? `<span class="badge">${inst.expocode}</span>` : '',
     inst.hasBGC ? `<span class="badge warn">BGC sensors</span>` : '',
     `<span class="badge">QC ${inst.qc.split(' ')[0]}</span>`
   ].join('');
@@ -779,6 +810,16 @@ export function renderInspector(UI, inst) {
   const tab = state.inspTab || 'profile';
   const stats = profileStats(inst);
   const tn = tNorm(state.timeIdx);
+
+  if (!inst.profile || !inst.profile.length) {   // new live float, not yet hydrated
+    body.innerHTML = `
+      <div class="insp-kv">
+        <div class="kv"><div class="k">Observed</div><div class="v">${fmtDateY(inst.time)}</div></div>
+        <div class="kv"><div class="k">Profile</div><div class="v">fetching…</div></div>
+      </div>
+      <div class="note-box"><i class="fa-solid fa-satellite-dish"></i>New float from the live GDAC feed — pulling its latest full profile now…</div>`;
+    return;
+  }
 
   if (tab === 'profile') {
     const trackPts = inst.trajectory || inst.track || null;
@@ -981,7 +1022,7 @@ export function refreshStats(UI) {
     <div class="sg-cell"><div class="v cool">${sgn(mn)}</div><div class="k">min · ${mnLoc ? fmtLL(mnLoc[0], mnLoc[1]) : '—'}</div></div>
     <div class="sg-cell"><div class="v warm">${sgn(mx)}</div><div class="k">max · ${mxLoc ? fmtLL(mxLoc[0], mxLoc[1]) : '—'}</div></div>
     <div class="sg-cell"><div class="v">${n.toLocaleString()}<small> cells</small></div><div class="k">wet cells sampled</div></div>
-    <div class="sg-cell"><div class="v">${Fleet.all.length}<small> plat.</small></div><div class="k">${Fleet.argo.length} Argo · ${Fleet.gliders.length} glider · ${Fleet.moorings.length} RAMA</div></div>
+    <div class="sg-cell"><div class="v">${Fleet.all.length}<small> plat.</small></div><div class="k">${Fleet.argo.length} Argo · ${Fleet.gliders.length} glider · ${Fleet.moorings.length} RAMA · ${Fleet.ctd.length} CTD</div></div>
   `;
   UI.$('spark-label').textContent =
     `Domain-mean ${v.name.toLowerCase()} @ ${Math.round(state.depth)} m — full annual cycle`;
@@ -1017,41 +1058,46 @@ function openModal(title, icon, html) {
 }
 
 function showSources() {
+  const m = Fleet.meta || {};
+  const gen = m.generated ? new Date(m.generated).toUTCString().replace(' GMT', ' UTC') : '—';
+  const sync = m.liveSync ? ` · live sync ${new Date(m.liveSync.at).toUTCString().replace(' GMT', ' UTC')} (${m.liveSync.moved} moved, ${m.liveSync.added} new)` : '';
   openModal('Data source registry', 'fa-database', `
-    <h4>Live pipelines (mock-fed in this prototype)</h4>
-    <div class="src-item"><span class="si-ic accent"><i class="fa-solid fa-cube"></i></span>
-      <span><div class="si-name">INCOIS-GODAS Indian Ocean analysis</div><div class="si-desc">NetCDF-4 (CF-1.8) · 0.125° × 40 z-levels · pentad climatology · via OPeNDAP/THREDDS</div></span>
-      <span class="badge live">connected</span></div>
+    <h4>In-situ observations — real data, end to end</h4>
+    <p style="margin-bottom:8px">Every platform below is a genuine observation ingested from its authoritative archive. Snapshot built <b>${gen}</b>${sync}.</p>
     <div class="src-item"><span class="si-ic" style="--ic:#e0975f"><i class="fa-solid fa-location-crosshairs"></i></span>
-      <span><div class="si-name">Argo GDAC (INCOIS DAC mirror)</div><div class="si-desc">Argo NetCDF v3.1 profile files · real-time + delayed mode · ERDDAP tabledap</div></span>
-      <span class="badge live">connected</span></div>
+      <span><div class="si-name">Argo GDAC — complete active fleet (${Fleet.argo.length} floats)</div><div class="si-desc">Ifremer GDAC ERDDAP (<code>erddap.ifremer.fr</code>) · latest cycle per float, 30-day window · core + BGC synthetic profiles · live re-sync via <code>/api/live/observations</code></div></span>
+      <span class="badge live">live</span></div>
     <div class="src-item"><span class="si-ic" style="--ic:#d4bc5c"><i class="fa-solid fa-paper-plane"></i></span>
-      <span><div class="si-name">INCOIS glider operations</div><div class="si-desc">EGO NetCDF + ASCII engineering telemetry · Iridium RUDICS feed</div></span>
-      <span class="badge live">connected</span></div>
+      <span><div class="si-name">Underwater gliders (${Fleet.gliders.length} missions)</div><div class="si-desc">IOOS Glider DAC ERDDAP (<code>gliders.ioos.us</code>) · full mission tracks clipped to the basin · CTD + BGC sensor suites</div></span>
+      <span class="badge live">real</span></div>
     <div class="src-item"><span class="si-ic" style="--ic:#a294c9"><i class="fa-solid fa-anchor"></i></span>
-      <span><div class="si-name">RAMA / OMNI mooring array</div><div class="si-desc">OceanSITES NetCDF · GTS hourly · NOAA PMEL–INCOIS</div></span>
-      <span class="badge live">connected</span></div>
+      <span><div class="si-name">RAMA mooring array (${Fleet.moorings.length} sites)</div><div class="si-desc">NOAA PMEL RAMA via OSMC ERDDAP (<code>osmc.noaa.gov</code>) · GTS profile reports · 365-day window covers every reporting site</div></span>
+      <span class="badge live">real</span></div>
+    <div class="src-item"><span class="si-ic" style="--ic:#5fb8b0"><i class="fa-solid fa-arrows-down-to-line"></i></span>
+      <span><div class="si-name">CTD casts — GO-SHIP / CCHDO (${Fleet.ctd.length} stations)</div><div class="si-desc">CCHDO hydrography via OSMC ERDDAP · full-depth (to 6000 m) temperature, salinity &amp; oxygen · delayed-mode reference quality</div></span>
+      <span class="badge live">real</span></div>
+    <h4>Gridded fields</h4>
+    <div class="src-item"><span class="si-ic accent"><i class="fa-solid fa-cube"></i></span>
+      <span><div class="si-name">Ocean climatology — WOA23 · GODAS · MODIS-Aqua</div><div class="si-desc">Real gridded T/S/O₂/nutrients (NOAA WOA23), currents (NCEP GODAS), chlorophyll (NASA MODIS) · packed int16 atlases, pentad-interpolated · pentads beyond today are labelled <b>OUTLOOK</b> (climatological expectation, not observation)</div></span>
+      <span class="badge live">loaded (real)</span></div>
     <div class="src-item"><span class="si-ic" style="--ic:#6fb894"><i class="fa-solid fa-mountain"></i></span>
-      <span><div class="si-name">Bathymetry — ETOPO / GEBCO subset</div><div class="si-desc">Real elevation grid (this prototype ships an actual 0.125° ETOPO1-derived grid)</div></span>
-      <span class="badge live">loaded</span></div>
+      <span><div class="si-name">Bathymetry — ETOPO-derived 0.125° grid</div><div class="si-desc">Real elevation grid shipped in-app</div></span>
+      <span class="badge live">loaded (real)</span></div>
     <div class="src-item"><span class="si-ic" style="--ic:#d98a6a"><i class="fa-solid fa-hurricane"></i></span>
-      <span><div class="si-name">Cyclone best tracks — IBTrACS v04r01 (NOAA NCEI)</div><div class="si-desc">Real North-Indian-basin tracks shipped in-app (MOCHA, BIPARJOY, MICHAUNG, REMAL, TEJ, DANA, FENGAL) · CSV/NetCDF</div></span>
+      <span><div class="si-name">Cyclone best tracks — IBTrACS v04r01 (NOAA NCEI)</div><div class="si-desc">Real North-Indian-basin tracks (MOCHA, BIPARJOY, MICHAUNG, REMAL, TEJ, DANA, FENGAL)</div></span>
       <span class="badge live">loaded (real)</span></div>
-    <div class="src-item"><span class="si-ic" style="--ic:#7fa8cc"><i class="fa-solid fa-file-code"></i></span>
-      <span><div class="si-name">Real Argo sample — WMO 2902264 (Bay of Bengal)</div><div class="si-desc">Actual ERDDAP tabledap response shipped at <code>/static/data/samples/</code> — documents the exact ingestion schema</div></span>
-      <span class="badge live">loaded (real)</span></div>
-    <h4>REST API surface (live in this prototype)</h4>
-    <p style="margin-bottom:8px">The frontend can already speak to a lightweight REST layer whose contracts mirror ERDDAP/OPeNDAP responses — swap the mock handlers for xarray/PyNIO services without touching UI code:</p>
+    <h4>Instant-data architecture</h4>
+    <p style="margin-bottom:8px">Three tiers make live data feel instant: <b>T0</b> a pre-packed snapshot ships with the app (zero-latency boot) → <b>T1</b> the edge API answers from Cloudflare's cache → <b>T2</b> stale-while-revalidate refreshes upstream ERDDAP in the background, never blocking a request.</p>
     <table class="meta-table">
+      <tr><td><code>GET /api/live/observations</code></td><td>slim live Argo fleet index · edge-cached 15 min · SWR</td></tr>
+      <tr><td><code>GET /api/live/profile/:wmo</code></td><td>latest full profile of one float · lazy hydration on click</td></tr>
       <tr><td><code>GET /api/capabilities</code></td><td>datasets, variables, grid, time axis</td></tr>
-      <tr><td><code>GET /api/point</code></td><td>column extraction · lon, lat, var, t</td></tr>
-      <tr><td><code>GET /api/section</code></td><td>transect curtain · A→B trajectory subset</td></tr>
-      <tr><td><code>GET /api/area-stats</code></td><td>bbox reduction · mean/min/max/σ</td></tr>
-      <tr><td><code>GET /api/platforms</code></td><td>Argo/glider/mooring registry + profiles</td></tr>
-      <tr><td><code>GET /api/hazards/tracks</code></td><td>IBTrACS best tracks + forecast advisory</td></tr>
+      <tr><td><code>GET /api/point</code> · <code>/api/section</code> · <code>/api/area-stats</code></td><td>field extraction endpoints</td></tr>
+      <tr><td><code>GET /api/platforms</code></td><td>Argo/glider/mooring/CTD registry + profiles</td></tr>
+      <tr><td><code>GET /api/hazards/tracks</code></td><td>IBTrACS best tracks</td></tr>
     </table>
-    <h4>Extensible parser registry</h4>
-    <p>Each source is a plugin implementing <code>parse() → {geometry, levels, values, meta}</code>. Adding CTD casts, HF-radar surface currents, ADCP sections or ML-derived products requires only a new parser module — the 3D engine, colour scales and inspector bind automatically. Interfaces follow <code>OGC WMS/WCS</code> and <code>CF conventions</code> for interoperability with national portals.</p>
+    <h4>Provenance</h4>
+    <p>${m.provenance ? String(m.provenance).replace(/</g, '&lt;') : 'See observations.json provenance block — every record carries its source dataset id.'}</p>
   `);
 }
 

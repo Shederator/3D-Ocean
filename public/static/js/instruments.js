@@ -1,10 +1,13 @@
 // ============================================================================
 // VARUNA — In-situ observation fleet (REAL DATA)
-// Argo floats  : Argo GDAC via Ifremer ERDDAP (ArgoFloats + synthetic BGC)
-// Gliders      : IOOS Glider DAC ERDDAP
+// Argo floats  : Argo GDAC via Ifremer ERDDAP — the COMPLETE active fleet
+// Gliders      : IOOS Glider DAC ERDDAP (bbox-overlap discovery)
 // Moorings     : RAMA tropical moored buoys via OSMC ERDDAP (GTS feed)
-// All records are pre-packed by tools/build_real_data.py into
-// /static/data/real/observations.json — nothing is synthesized.
+// CTD casts    : GO-SHIP / CCHDO repeat hydrography via OSMC ERDDAP
+// A static snapshot loads instantly from /static/data/real/observations.json;
+// refreshFleet() then transparently syncs the fleet against the live
+// /api/live/observations feed — the user sees data immediately and it
+// self-updates in the background. Nothing is synthesized.
 // ============================================================================
 import { TIME, timeOfStep } from './ocean-model.js';
 
@@ -13,7 +16,7 @@ for (let d = 0; d <= 2000;) { ARGO_LEVELS.push(d); d += d < 100 ? 5 : d < 500 ? 
 export const GLIDER_LEVELS = [];
 for (let d = 0; d <= 1000; d += 5) GLIDER_LEVELS.push(d);
 
-export const Fleet = { argo: [], gliders: [], moorings: [], all: [], meta: null };
+export const Fleet = { argo: [], gliders: [], moorings: [], ctd: [], all: [], meta: null };
 
 // Map an ISO timestamp to the nearest pentad index of the display year
 // (climatology animation year). Uses day-of-year so multi-year obs still
@@ -76,6 +79,7 @@ function mapMooring(rec, i) {
   return {
     kind: 'mooring',
     id: `RAMA-${rec.wmo}`,
+    wmo: rec.wmo,
     label: `RAMA ${latS} ${rec.lon.toFixed(0)}°E`,
     lon: rec.lon, lat: rec.lat,
     program: rec.program || 'RAMA (GTS via OSMC)',
@@ -89,16 +93,86 @@ function mapMooring(rec, i) {
   };
 }
 
-export async function buildFleet() {
-  const res = await fetch('/static/data/real/observations.json');
-  if (!res.ok) throw new Error(`observations.json HTTP ${res.status}`);
-  const obs = await res.json();
+function mapCTD(rec, i) {
+  return {
+    kind: 'ctd',
+    id: `CTD-${rec.id}`,
+    label: `CTD ${rec.expocode.slice(-8)}/${rec.station}`,
+    name: `CTD stn ${rec.station} · ${rec.expocode}`,
+    expocode: rec.expocode, station: rec.station,
+    lon: rec.lon, lat: rec.lat,
+    program: rec.program || 'GO-SHIP / CCHDO',
+    maxDepth: rec.maxDepth || 2000,
+    hasBGC: !!(rec.profile && rec.profile.some(r => r.oxy != null)),
+    timeIdx: pentadOfISO(rec.time), time: new Date(rec.time),
+    profile: rec.profile,
+    qc: rec.qc || 'CCHDO delayed-mode',
+    dataMode: 'D (delayed-mode)',
+    source: rec.source
+  };
+}
+
+function ingest(obs) {
   Fleet.meta = { schema: obs.schema, generated: obs.generated, counts: obs.counts, provenance: obs.provenance };
   Fleet.argo = (obs.argo || []).map(mapArgo);
   Fleet.gliders = (obs.gliders || []).map(mapGlider);
   Fleet.moorings = (obs.moorings || []).map(mapMooring);
-  Fleet.all = [...Fleet.argo, ...Fleet.gliders, ...Fleet.moorings];
+  Fleet.ctd = (obs.ctd || []).map(mapCTD);
+  Fleet.all = [...Fleet.argo, ...Fleet.gliders, ...Fleet.moorings, ...Fleet.ctd];
   return Fleet;
+}
+
+/** Instant boot: parse the pre-packed static snapshot (0 network latency
+ *  beyond one small JSON, already cache-friendly). */
+export async function buildFleet() {
+  const res = await fetch('/static/data/real/observations.json');
+  if (!res.ok) throw new Error(`observations.json HTTP ${res.status}`);
+  return ingest(await res.json());
+}
+
+/**
+ * Live refresh: ask the edge API for a newer fleet snapshot. The Worker
+ * serves its cached copy instantly and revalidates upstream in the
+ * background — so this never blocks the UI. Returns the fresh Fleet if the
+ * feed advanced past the shipped snapshot, else null.
+ */
+export async function refreshFleet() {
+  try {
+    const res = await fetch('/api/live/observations');
+    if (!res.ok) return null;
+    const obs = await res.json();
+    if (!obs || !Array.isArray(obs.argo) || !obs.argo.length) return null;
+    // The live index is a SLIM feed (positions/cycles only, Argo-only) — it is
+    // MERGED over the shipped snapshot, never swapped in wholesale: profiles,
+    // gliders, moorings and CTD casts from the snapshot always survive.
+    const byWmo = new Map(Fleet.argo.map(f => [f.wmo, f]));
+    let moved = 0, added = 0;
+    for (const rec of obs.argo) {
+      const t = new Date(rec.time);
+      if (isNaN(t)) continue;
+      const have = byWmo.get(rec.wmo);
+      if (have) {
+        if (t > have.time) {                       // float surfaced again → move it
+          have.lon = rec.lon; have.lat = rec.lat;
+          have.time = t; have.cycle = rec.cycle;
+          have.timeIdx = pentadOfISO(rec.time);
+          have.trajectory = [...(have.trajectory || []), { lon: rec.lon, lat: rec.lat, cycle: rec.cycle }].slice(-40);
+          have.needsHydration = true;              // profile is now one cycle stale
+          moved++;
+        }
+      } else {                                     // brand-new float in the basin
+        const inst = mapArgo({ ...rec, profile: [] });
+        inst.needsHydration = true;
+        Fleet.argo.push(inst);
+        byWmo.set(rec.wmo, inst);
+        added++;
+      }
+    }
+    if (!moved && !added) return null;             // snapshot already current
+    Fleet.all = [...Fleet.argo, ...Fleet.gliders, ...Fleet.moorings, ...Fleet.ctd];
+    if (Fleet.meta) Fleet.meta.liveSync = { at: obs.generated, moved, added };
+    return Fleet;
+  } catch { return null; }
 }
 
 export function profileStats(inst) {

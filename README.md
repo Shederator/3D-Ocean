@@ -21,9 +21,9 @@
 | Variables | Temperature, Salinity, Current Speed, Chlorophyll-a, Dissolved O₂ |
 | Render modes | Depth slice · Volume · Isosurface · Vertical section |
 | Depth navigator | 40 stretched z-levels, 2 m – 5 500 m, zone labels (epipelagic → abyssal) |
-| Time | 73 pentads (full annual cycle, monsoon-aware climatology), animated playback, speed control, monsoon-regime band |
+| Time | 73 pentads (full annual cycle, monsoon-aware climatology), animated playback, speed control, monsoon-regime band · **honest time semantics**: a live *today* tick and hatched **OUTLOOK** shading mark every pentad beyond the current date — past pentads are ANALYSIS, the current one is NOW, future ones are explicitly labelled climatological outlook, never fake observations |
 | Currents | Three toggleable layers sharing one cyan→aqua→cream speed ramp: pencil-stroke flow particles (tapered ribbons, thick head → pointed tail, magnitude-responsive density/length/width), RK2 streamlines with animated direction pulses, and flat 2D dart vector glyphs with a dark underlay for legibility |
-| Observations | Argo floats, gliders, moorings — clickable, with T/S profile charts, drift-trajectory / mission-track mini-map on real bathymetry, real-unit Chl-a & O₂ profiles, obs-vs-model comparison, and CSV / JSON / PNG export |
+| Observations | **The complete active in-basin fleet, all real**: every Argo float reporting in the last 30 days (~390, incl. BGC), IOOS Glider DAC missions, every RAMA mooring site reporting via GTS, and GO-SHIP/CCHDO full-depth CTD casts — clickable, with T/S profile charts, drift-trajectory / mission-track mini-map on real bathymetry, real-unit Chl-a & O₂ profiles, obs-vs-model comparison, and CSV / JSON / PNG export |
 | **Point analysis** (`P`) | Click-to-probe any ocean cell: full-column profile, annual cycle chart, MLD / thermocline depth / TCHP stat strip, all-variables table, 2 CSV exports + chart PNG |
 | **Transect analysis** (`T`) | Draw a custom A→B line: live 3D GPU curtain follows the line (with A/B endpoint pins + labels in the scene), DPR-correct 2D vertical section heatmap with bilinear smoothing, km distance axis and live hover readout (distance · depth · value · lat/lon), surface value + seafloor depth along track, section CSV, section PNG, swap A↔B |
 | **Area statistics** (`R`) | Draw a region box: mean / min / max / σ / wet-cell count, distribution histogram with mean line + ±1σ band, annual cycle of area mean, extrema locations, grid + annual CSVs + chart PNG |
@@ -47,15 +47,37 @@ A Hono sub-app (`src/api.ts`) serves the **same analytic model** used by the fro
 | `GET /api/timeseries?lon&lat&depth` | 73-pentad annual series | ERDDAP griddap |
 | `GET /api/hazards/tracks` | real IBTrACS NI-basin best tracks | IBTrACS v04r01 / IMD RSMC |
 | `GET /api/hazards/tchp` | 60×47 TCHP grid | derived from T(z) fields |
+| `GET /api/live/observations` | slim live Argo fleet index (complete fleet, 30-day window) | Ifremer GDAC ERDDAP, edge-cached |
+| `GET /api/live/profile/:wmo` | latest full binned profile of one float | Ifremer GDAC ERDDAP, edge-cached |
 
 All responses carry `schema: "varuna.*.v1"` + `provenance` metadata.
+
+## Instant Live-Data Architecture (three tiers)
+Fetching hundreds of platforms from ERDDAP takes tens of seconds — the user never waits for it:
+1. **T0 — shipped snapshot**: `public/static/data/real/observations.json` (built offline by `tools/build_real_data.py`) boots the full fleet with **zero** upstream latency.
+2. **T1 — edge cache**: `/api/live/*` answers from the Cloudflare Cache API (15-min TTL) — warm hits return in milliseconds.
+3. **T2 — stale-while-revalidate**: on a stale hit the Worker returns the cached copy instantly and refreshes upstream ERDDAP in the background via `executionCtx.waitUntil()`.
+
+The frontend boots from T0, then quietly merges the live index over the snapshot (`refreshFleet()` → markers rebuilt, floats moved to newest positions, brand-new floats added), and lazily hydrates a float's newest full profile the moment it is clicked (`/api/live/profile/:wmo`). Result: **instant first paint, genuinely live data.**
+
+## Real Data Pipeline (`tools/build_real_data.py`)
+| Stage | Source | What ships |
+|---|---|---|
+| `argo` | Ifremer Argo GDAC ERDDAP (`ArgoFloats`, `ArgoFloats-synthetic-BGC`) | the **complete** active fleet, latest cycle per float, 30-day window; BGC floats get chl/oxy, BGC 404s fall back to core T/S — no float dropped |
+| `gliders` | IOOS Glider DAC ERDDAP | all missions whose track **overlaps** the basin, clipped to domain |
+| `moorings` | NOAA OSMC ERDDAP (RAMA via GTS) | every RAMA site that reported within 365 days |
+| `ctd` | CCHDO GO-SHIP via OSMC ERDDAP | full-depth (≤ 6000 m) reference T/S/O₂ casts |
+| `obs` | — | assembles `observations.json` (`varuna.observations.v3`) with counts + per-source provenance |
+
+All time windows are **relative to the wall clock** (`days_ago(n)`) — nothing is hardcoded to a date, nothing claims to observe the future.
 
 ## Real Data Samples (ingestion contracts)
 - `public/static/data/samples/argo_profile_real_2902264.json` — genuine **Ifremer ERDDAP Argo** tabledap response (float 2902264) documenting the observation ingestion schema
 - `public/static/data/samples/ibtracs_ni_real_tracks.json` — 7 genuine **NOAA NCEI IBTrACS v04r01** North-Indian-basin cyclone tracks (2023–2024) with wind/pressure/R34/RMW per fix — used live by the Hazards console
 
 ## Data Architecture
-- **Data models**: analytic ocean model implemented twice — in JS (`ocean-model.js`) for probes/charts/API and in GLSL for shaders — kept strictly in sync; realistic structures (thermocline, equatorial undercurrent, coastal upwelling, monsoon currents, OMZ)
+- **Gridded fields**: real climatology atlases packed as int16 binaries — NOAA **WOA23** (T/S/O₂), NCEP **GODAS** (currents), NASA **MODIS-Aqua** (chlorophyll) — pentad-interpolated in JS (`ocean-model.js`) and GLSL, kept strictly in sync
+- **Time semantics**: `TIME.nowIndex` is computed from the wall clock at load; `stepPhase(i)` labels each pentad `analysis` / `now` / `outlook` — the UI renders OUTLOOK/NOW badges so climatological expectation is never presented as observation
 - **Diagnostics**: TCHP (ρc<sub>p</sub>∫(T−26)dz), D26 isotherm depth, mixed-layer depth (ΔT>0.2 K), thermocline depth (max |dT/dz|), IMD cyclone classification (D→SuCS)
 - **Storage**: static assets (bathymetry binary + JSON metadata + real data samples in `public/static/data/`) + Worker API; no persistent backend state — swap-ready for INCOIS LAS/ERDDAP
 - **Data flow**: `bathy.bin` → Float32 GPU texture + JS bilinear sampler → terrain/water/skirt shaders + science probes + REST API
@@ -66,8 +88,9 @@ All responses carry `schema: "varuna.*.v1"` + `provenance` metadata.
 3. Drag the **depth navigator** to dive 2 m → 5 500 m; press **play** on the timeline for the annual animation.
 4. **Analysis tools** (left rail, or keys `P`/`T`/`R`): click the ocean to probe a point, draw a transect, or box a region — each opens a right-side panel with charts, statistics and CSV export.
 5. **Hazards** (topbar chip, or key `H`): view real cyclone tracks in 3D, the forecast cone demo, TCHP overlay and live advisories.
-6. Click any **Argo float / glider / mooring** for its profile chart and model comparison.
-7. Orbit / zoom freely — the diorama block shows the bathymetric cross-section on its walls.
+6. Click any **Argo float / glider / mooring / CTD cast** for its profile chart and model comparison — Argo floats transparently pull their newest cycle from the live GDAC feed on click.
+7. Watch for the **fleet-synced toast** shortly after load — the app reconciles the shipped snapshot with the live feed in the background every 15 minutes.
+8. Orbit / zoom freely — the diorama block shows the bathymetric cross-section on its walls.
 
 ## Bottom Dock (time & colour controls)
 The dock is built on a **fixed-geometry contract**: every group is either a
@@ -103,4 +126,4 @@ node tools/dock_qa.mjs http://localhost:3000 /tmp/dockqa
 - **Platform**: Cloudflare Pages (Worker serves the REST API, no bindings needed)
 - **Status**: ✅ Active in sandbox
 - **Tech Stack**: Hono + TypeScript + Three.js + TailwindCSS-free custom dark UI
-- **Last Updated**: 2026-08-26
+- **Last Updated**: 2026-08-26 (complete live fleet + CTD + honest time semantics + instant 3-tier live-data architecture)

@@ -44,6 +44,7 @@
   --argo:          #e0975f;
   --glider:        #d4bc5c;
   --mooring:       #a294c9;
+  --ctd:           #5fb8b0;
 
   /* ---- type */
   --sans: 'Inter', system-ui, -apple-system, sans-serif;
@@ -529,11 +530,11 @@ kbd, .kbd {
 #tl-play i { margin-left: 1px; }
 #tl-play.playing i { margin-left: 0; }
 
-/* the date readout is a chip of FIXED width — 16ch of tabular monospace fits
-   "17–21 Mar 2026" and every other pentad label without ever resizing */
+/* the date readout is a chip of FIXED width — fits
+   "17–21 Mar 2026 OUTLOOK" and every other pentad label without resizing */
 #tl-date {
   margin-left: 8px; flex: none;
-  width: 16ch; text-align: center;
+  width: 23ch; text-align: center;
   height: 26px; line-height: 24px;
   padding: 0 2px; border-radius: var(--r-sm);
   border: 1px solid var(--line);
@@ -545,6 +546,15 @@ kbd, .kbd {
 }
 #tl-date .td-dash { color: var(--text-4); margin: 0 1px; }
 #tl-date .td-year { color: var(--text-3); margin-left: 2px; }
+/* analysis / now / outlook phase badge — makes the climatology-vs-future
+   distinction explicit so no timestamp reads as observed future data */
+#tl-date .td-phase {
+  display: inline-block; margin-left: 5px; padding: 0 5px;
+  border-radius: 3px; font-size: 8.5px; font-weight: 700;
+  letter-spacing: .08em; vertical-align: 1px; line-height: 13px;
+}
+#tl-date .td-phase.outlook { background: rgba(224,151,95,.16); color: #e0975f; border: 1px solid rgba(224,151,95,.4); }
+#tl-date .td-phase.now { background: rgba(107,212,221,.14); color: #6bd4dd; border: 1px solid rgba(107,212,221,.4); }
 
 /* ---- annual timeline ---- */
 #dock-timeline {
@@ -623,6 +633,19 @@ kbd, .kbd {
 .tl-scrub-tick {
   position: absolute; top: 3.5px; width: 1px; height: 5px;
   background: var(--line-strong); pointer-events: none;
+}
+/* today marker — analysis | outlook boundary */
+.tl-now-tick {
+  position: absolute; top: 0; width: 2px; height: 12px;
+  background: #6bd4dd; border-radius: 1px; pointer-events: none;
+  box-shadow: 0 0 6px rgba(107,212,221,.55);
+  transform: translateX(-50%);
+}
+.tl-outlook-shade {
+  position: absolute; right: 0; top: 4px; height: 4px;
+  background: repeating-linear-gradient(90deg,
+    rgba(224,151,95,.24) 0 4px, transparent 4px 8px);
+  border-radius: 2px; pointer-events: none;
 }
 
 /* ---- speed ---- */
@@ -1004,7 +1027,7 @@ kbd, .kbd {
 @media (max-width: 1180px) {
   :root { --dock-h: 68px; --rail-w: 256px; }
   #dock-speed .seg { width: 112px; }
-  #tl-date { font-size: 11px; width: 15ch; margin-left: 6px; }
+  #tl-date { font-size: 11px; width: 21ch; margin-left: 6px; }
   .brand-sub { display: none; }
 }
 @media (max-width: 1000px) {

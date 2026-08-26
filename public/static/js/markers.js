@@ -6,13 +6,14 @@
 //   · Argo float  : orange capsule float with antenna
 //   · Glider      : yellow winged hull, nose along track
 //   · RAMA mooring: violet discus buoy with instrument mast
+//   · CTD cast    : teal rosette frame lowered from a station marker
 // ============================================================================
 import * as THREE from 'three';
 import { toWorld } from './ocean-model.js';
 import { Fleet } from './instruments.js';
 import { Scene } from './scene.js';
 
-const COLORS = { argo: 0xe0975f, glider: 0xd4bc5c, mooring: 0xa294c9 };
+const COLORS = { argo: 0xe0975f, glider: 0xd4bc5c, mooring: 0xa294c9, ctd: 0x5fb8b0 };
 
 function bodyMat(color, emissiveScale = 0.35) {
   return new THREE.MeshStandardMaterial({
@@ -25,7 +26,7 @@ const DARK = new THREE.MeshStandardMaterial({ color: 0x22303e, roughness: 0.5, m
 export const Markers = {
   group: null, pickables: [], byId: {},
   halo: null, haloTarget: null, trackGroup: null,
-  layers: { argo: true, glider: true, mooring: true },
+  layers: { argo: true, glider: true, mooring: true, ctd: true },
 
   init() {
     this.group = new THREE.Group();
@@ -98,6 +99,31 @@ export const Markers = {
     return wrap;
   },
 
+  _buildCTDModel(color) {
+    const g = new THREE.Group();
+    const mat = bodyMat(color);
+    // rosette frame — open cylinder cage of sampling bottles
+    const cage = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, 0.26, 8, 1, true),
+      new THREE.MeshStandardMaterial({ color, roughness: 0.4, metalness: 0.35, side: THREE.DoubleSide, transparent: true, opacity: 0.85 }));
+    cage.position.y = 0.20;
+    // bottles around the ring
+    for (let i = 0; i < 6; i++) {
+      const a = (i / 6) * Math.PI * 2;
+      const b = new THREE.Mesh(new THREE.CylinderGeometry(0.030, 0.030, 0.20, 6), mat);
+      b.position.set(Math.cos(a) * 0.115, 0.20, Math.sin(a) * 0.115);
+      g.add(b);
+    }
+    // lifting bail + wire termination
+    const bail = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.18, 6), DARK);
+    bail.position.y = 0.42;
+    const tip = new THREE.Mesh(new THREE.SphereGeometry(0.032, 8, 6),
+      new THREE.MeshBasicMaterial({ color: 0xffffff }));
+    tip.position.y = 0.53;
+    g.add(cage, bail, tip);
+    g.userData.beacon = tip;
+    return g;
+  },
+
   _buildMooringModel(color) {
     const g = new THREE.Group();
     const mat = bodyMat(color);
@@ -126,6 +152,7 @@ export const Markers = {
     // platform miniature
     let model;
     if (inst.kind === 'argo') model = this._buildArgoModel(color);
+    else if (inst.kind === 'ctd') model = this._buildCTDModel(color);
     else if (inst.kind === 'glider') {
       // orient glider nose along its recent track
       let heading = 0;
@@ -154,7 +181,7 @@ export const Markers = {
       map: dotTexture(), color, transparent: true, opacity: 0.75,
       depthWrite: false, blending: THREE.AdditiveBlending
     }));
-    const beaconY = inst.kind === 'argo' ? 0.82 : inst.kind === 'glider' ? 0.60 : 0.60;
+    const beaconY = inst.kind === 'argo' ? 0.82 : inst.kind === 'ctd' ? 0.53 : 0.60;
     spr.scale.set(0.42, 0.42, 1);
     spr.position.y = beaconY;
     spr.userData.pulsePhase = Math.random() * Math.PI * 2;
@@ -224,6 +251,14 @@ export const Markers = {
       const anch = new THREE.Line(anchGeo, new THREE.LineBasicMaterial({ color: COLORS.mooring, transparent: true, opacity: 0.7 }));
       this.trackGroup.add(anch);
     }
+    if (inst.kind === 'ctd') {
+      // full-depth cast wire down to the deepest sample
+      const wireGeo = new THREE.BufferGeometry().setFromPoints([
+        new THREE.Vector3(x, 0, z), new THREE.Vector3(x, -(inst.maxDepth / 1000) * ve, z)
+      ]);
+      const wire = new THREE.Line(wireGeo, new THREE.LineBasicMaterial({ color: COLORS.ctd, transparent: true, opacity: 0.65 }));
+      this.trackGroup.add(wire);
+    }
   },
 
   select(inst) {
@@ -235,6 +270,18 @@ export const Markers = {
   setLayer(kind, on) {
     this.layers[kind] = on;
     for (const g of this.group.children) if (g.userData.kind === kind) g.visible = on;
+  },
+
+  /** Rebuild every marker after a live fleet refresh (positions/cycles moved) */
+  rebuild() {
+    this.group.clear();
+    this.trackGroup.clear();
+    this.pickables = [];
+    this.byId = {};
+    this.haloTarget = null;
+    this.halo.visible = false;
+    for (const inst of Fleet.all) this.addInstrument(inst);
+    for (const kind of Object.keys(this.layers)) this.setLayer(kind, this.layers[kind]);
   },
 
   update(elapsed) {

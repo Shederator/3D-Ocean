@@ -6,7 +6,7 @@ import {
   VARIABLES, VAR_INDEX, TIME, tNorm, fieldSampleJS, toGeo, ANOM_PALETTE, loadRealData
 } from './ocean-model.js';
 import { Bathy } from './bathy.js';
-import { buildFleet, Fleet } from './instruments.js';
+import { buildFleet, refreshFleet, Fleet } from './instruments.js';
 import { Scene } from './scene.js';
 import { Fields } from './fields.js';
 import { Particles } from './particles.js';
@@ -247,15 +247,75 @@ const actions = {
       insp.classList.add('open');
       if (fly) Scene.flyTo(inst.lon, inst.lat, 16);
       toast(`${inst.name || inst.label} selected`, 'fa-location-crosshairs');
+      hydrateProfile(inst);   // lazy live-profile fetch for Argo floats (non-blocking)
     } else {
       insp.classList.remove('open');
     }
   },
   reinspect() { if (state.selected) renderInspector(UI, state.selected); },
+  refreshCounts() {
+    if (!UI) return;
+    UI.$('cnt-argo').textContent = Fleet.argo.length;
+    UI.$('cnt-glider').textContent = Fleet.gliders.length;
+    UI.$('cnt-mooring').textContent = Fleet.moorings.length;
+    UI.$('cnt-ctd').textContent = Fleet.ctd.length;
+  },
   flyTo(lon, lat, dist) { Scene.flyTo(lon, lat, dist); },
   resetView() { Scene.flyTo(74, 2, 105, 1500); },
   startTour() { tour.start(); }
 };
+
+// ------------------------------------------------------- live data sync
+// The app boots instantly from the shipped GDAC snapshot, then transparently
+// reconciles the fleet against the live ERDDAP feed (edge-cached by the API).
+async function liveSync() {
+  try {
+    const updated = await refreshFleet();
+    if (!updated) return;                     // snapshot already current
+    Markers.rebuild();
+    if (state.selected) {
+      // re-bind selection to the refreshed instrument object (same id)
+      const again = Fleet.all.find(i => i.id === state.selected.id) || null;
+      state.selected = again;
+      if (again) { Markers.select(again); renderInspector(UI, again); }
+      else document.getElementById('inspector').classList.remove('open');
+    }
+    actions.refreshCounts();
+    refreshStats(UI);
+    toast(`Fleet synced with live GDAC feed — ${Fleet.argo.length} Argo · ${Fleet.gliders.length} gliders · ${Fleet.moorings.length} RAMA · ${Fleet.ctd.length} CTD`, 'fa-satellite-dish');
+  } catch (e) {
+    console.warn('live sync skipped:', e.message);
+  }
+}
+
+// Lazy hydration: when the user opens an Argo float, quietly ask the live API
+// for a newer cycle than the one in the snapshot; if found, swap it in.
+const _hydrated = new Set();
+async function hydrateProfile(inst) {
+  if (inst.kind !== 'argo' || !inst.wmo) return;
+  if (_hydrated.has(inst.wmo) && !inst.needsHydration) return;
+  _hydrated.add(inst.wmo);
+  try {
+    const r = await fetch(`/api/live/profile/${inst.wmo}`);
+    if (!r.ok) return;
+    const p = await r.json();
+    if (!p || !p.profile || p.profile.length < 6) return;
+    const newer = inst.needsHydration || !inst.profile?.length ||
+      p.cycle > (inst.cycle || 0) || new Date(p.time) > inst.time;
+    inst.needsHydration = false;
+    if (!newer) return;
+    inst.cycle = p.cycle;
+    inst.time = new Date(p.time);
+    inst.profile = p.profile;
+    inst.maxDepth = p.profile[p.profile.length - 1].d;
+    if (p.lat !== undefined && p.lon !== undefined) { inst.lat = p.lat; inst.lon = p.lon; }
+    inst.dataMode = p.dataMode || inst.dataMode;
+    if (state.selected === inst) {
+      renderInspector(UI, inst);
+      toast(`WMO ${inst.wmo} — newer cycle ${p.cycle} pulled from the live GDAC`, 'fa-rotate');
+    }
+  } catch { /* offline / feed down — snapshot remains authoritative */ }
+}
 
 /** Restore a shared view from the URL hash (#v=temp&m=slice&d=120&t=31&…) */
 function restoreFromHash() {
@@ -298,7 +358,7 @@ async function boot() {
     Particles.init();
     Particles.setTime(tNorm(state.timeIdx));
 
-    bootStatus('Placing Argo floats, gliders, moorings…', 84);
+    bootStatus('Placing Argo floats, gliders, moorings, CTD casts…', 84);
     Markers.init();
 
     bootStatus('Loading real IBTrACS cyclone archive…', 88);
@@ -330,6 +390,10 @@ async function boot() {
       document.getElementById('app').removeAttribute('aria-hidden');
       toast('Press play to run the annual monsoon cycle · G for the guided tour', 'fa-water');
     }, 450);
+
+    // background live sync — never blocks first paint; refresh every 15 min
+    setTimeout(liveSync, 2500);
+    setInterval(liveSync, 15 * 60 * 1000);
 
     Scene.renderer.compile(Scene.scene, Scene.camera);
     animate();

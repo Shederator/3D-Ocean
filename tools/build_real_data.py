@@ -13,10 +13,15 @@ assets served by the app (instant local sampling, zero runtime latency):
 
   In-situ observations -> observations.json
     - Argo core + BGC floats : Ifremer GDAC ERDDAP (ArgoFloats, ArgoFloats-synthetic-BGC)
-    - Gliders                : IOOS Glider DAC ERDDAP
-    - RAMA moored buoys      : OSMC ERDDAP (GTS real-time, OSMCV4_DUO_PROFILES)
+                               COMPLETE fleet — every WMO reporting in the window,
+                               no spatial thinning, no cap.
+    - Gliders                : IOOS Glider DAC ERDDAP (bbox OVERLAP, not containment)
+    - RAMA moored buoys      : OSMC ERDDAP (GTS real-time, OSMCV4_DUO_PROFILES) —
+                               every site with a profile in the last 365 d
+    - CTD casts              : CCHDO / GO-SHIP hydrography via OSMC ERDDAP (cchdo_ctd)
 
-Usage: python3 tools/build_real_data.py <woa|godas|chl|pack|argo|gliders|moorings|obs|all>
+All time windows are computed relative to *now* — nothing is hardcoded.
+Usage: python3 tools/build_real_data.py <woa|godas|chl|pack|argo|gliders|moorings|ctd|obs|all>
 Intermediates cached in /tmp/varuna_cache, final artifacts in public/static/data/real/.
 """
 import sys, os, json, time, math, csv, io
@@ -77,6 +82,10 @@ def fnum(s):
         return v if math.isfinite(v) else None
     except Exception:
         return None
+
+def days_ago(n):
+    """ISO date-time n days before now (UTC) — keeps every window relative."""
+    return time.strftime('%Y-%m-%dT00:00:00Z', time.gmtime(time.time() - n * 86400))
 
 # ---- gridding helpers -------------------------------------------------------
 def fill2(a):
@@ -362,18 +371,21 @@ def sigma_theta(S, T):
 
 BIN_LEVELS = [0, 5, 10, 15, 20, 30, 40, 50, 60, 80, 100, 120, 150, 200, 250, 300,
               400, 500, 600, 700, 800, 900, 1000, 1200, 1400, 1600, 1800, 2000]
+# deep hydrography (CTD casts reach the sea floor)
+DEEP_LEVELS = BIN_LEVELS + [2250, 2500, 2750, 3000, 3500, 4000, 4500, 5000, 5500, 6000]
 
-def bin_profile(rows, ip, it, isal, ichl=None, ioxy=None):
+def bin_profile(rows, ip, it, isal, ichl=None, ioxy=None, levels=None, pmax=2100):
     """Bin raw (pres, temp, psal[, chla, doxy]) rows onto clean depth levels."""
+    LV = levels or BIN_LEVELS
     buckets = {}
     for r in rows:
         p = fnum(r[ip]); T = fnum(r[it])
-        if p is None or T is None or p < 0 or p > 2100:
+        if p is None or T is None or p < 0 or p > pmax:
             continue
         S = fnum(r[isal]) if isal is not None and isal < len(r) else None
         # nearest bin level
-        k = min(range(len(BIN_LEVELS)), key=lambda i: abs(BIN_LEVELS[i] - p))
-        if abs(BIN_LEVELS[k] - p) > max(6, BIN_LEVELS[k] * 0.25):
+        k = min(range(len(LV)), key=lambda i: abs(LV[i] - p))
+        if abs(LV[k] - p) > max(6, LV[k] * 0.25):
             continue
         b = buckets.setdefault(k, {'T': [], 'S': [], 'chl': [], 'oxy': []})
         b['T'].append(T)
@@ -391,7 +403,7 @@ def bin_profile(rows, ip, it, isal, ichl=None, ioxy=None):
     for k in sorted(buckets):
         b = buckets[k]
         T = sum(b['T']) / len(b['T'])
-        row = {'d': BIN_LEVELS[k], 'T': round(T, 3)}
+        row = {'d': LV[k], 'T': round(T, 3)}
         if b['S']:
             S = sum(b['S']) / len(b['S'])
             row['S'] = round(S, 3)
@@ -406,33 +418,32 @@ def bin_profile(rows, ip, it, isal, ichl=None, ioxy=None):
 # =============================================================================
 # STAGE: Argo floats (real profiles from Ifremer GDAC ERDDAP)
 # =============================================================================
+# The observation window: every float that surfaced in the last N days is "the
+# active fleet". 30 days ≈ 3 Argo cycles — the standard operational definition.
+ARGO_WINDOW_DAYS = 30
+
 def stage_argo():
     cpath = f'{CACHE}/argo.json'
     if os.path.exists(cpath):
         log('argo cached'); return
-    log('=== stage argo ===')
+    log('=== stage argo (COMPLETE fleet, no thinning) ===')
     box = 'latitude>=-28&latitude<=30&longitude>=38&longitude<=112'
+    t_win = days_ago(ARGO_WINDOW_DAYS)
     hdr, rows = erddap_csv(f'{IFR}/ArgoFloats.csv',
-        f'platform_number,cycle_number,time,latitude,longitude&{box}&time>=2026-08-05T00:00:00Z&distinct()')
+        f'platform_number,cycle_number,time,latitude,longitude&{box}&time>={t_win}&distinct()')
     log('argo candidate fixes:', len(rows or []))
     latest = {}
     for r in (rows or []):
         pid = r[0]
         if pid not in latest or r[2] > latest[pid][2]:
             latest[pid] = r
-    cand = sorted(latest.values(), key=lambda r: r[2], reverse=True)
-    chosen = []
-    for r in cand:
-        la, lo = float(r[3]), float(r[4])
-        if all((la - c[0])**2 + (lo - c[1])**2 > 2.2**2
-               for c in [(float(x[3]), float(x[4])) for x in chosen]):
-            chosen.append(r)
-        if len(chosen) >= 55:
-            break
-    log('argo chosen floats:', len(chosen))
+    # EVERY active float — the complete fleet, newest first (no spatial thinning,
+    # no count cap: the PS demands nothing be missing)
+    chosen = sorted(latest.values(), key=lambda r: r[2], reverse=True)
+    log('argo active fleet (all WMOs):', len(chosen))
 
     bhdr, brows = erddap_csv(f'{IFR}/ArgoFloats-synthetic-BGC.csv',
-        f'platform_number,cycle_number,time,latitude,longitude&{box}&time>=2026-07-15T00:00:00Z&distinct()')
+        f'platform_number,cycle_number,time,latitude,longitude&{box}&time>={days_ago(ARGO_WINDOW_DAYS + 15)}&distinct()')
     blatest = {}
     for r in (brows or []):
         pid = r[0]
@@ -450,25 +461,33 @@ def stage_argo():
                 h2, pr = erddap_csv(f'{IFR}/ArgoFloats-synthetic-BGC.csv',
                     f'pres,temp,psal,chla,doxy&platform_number="{pid}"&cycle_number={int(float(br[1]))}')
                 prof = bin_profile(pr or [], 0, 1, 2, 3, 4)
-                cyc, t = br[1], br[2]
-                la, lo = float(br[3]), float(br[4])
-            else:
+                if len(prof) >= 8:
+                    cyc, t = br[1], br[2]
+                    la, lo = float(br[3]), float(br[4])
+                else:
+                    # BGC synthetic file missing/thin -> fall back to the core
+                    # profile so the float is never silently dropped
+                    isBGC = False
+            if not isBGC:
                 h2, pr = erddap_csv(f'{IFR}/ArgoFloats.csv',
                     f'pres,temp,psal&platform_number="{pid}"&cycle_number={int(float(cyc))}')
                 prof = bin_profile(pr or [], 0, 1, 2)
                 la, lo = float(r[3]), float(r[4])
-            if len(prof) < 12:
+            if len(prof) < 8:
                 return None
             h3, tr = erddap_csv(f'{IFR}/ArgoFloats.csv',
                 f'cycle_number,time,latitude,longitude&platform_number="{pid}"'
-                f'&time>=2025-05-01T00:00:00Z&pres<=10&distinct()')
+                f'&time>={days_ago(480)}&pres<=10&distinct()')
             traj, seen = [], set()
             for q in sorted(tr or [], key=lambda x: x[1]):
                 if q[0] in seen:
                     continue
                 seen.add(q[0])
-                traj.append({'cycle': int(float(q[0])), 'lon': round(float(q[3]), 3),
-                             'lat': round(float(q[2]), 3), 'time': q[1]})
+                qla, qlo = float(q[2]), float(q[3])
+                if not (math.isfinite(qla) and math.isfinite(qlo)):
+                    continue          # cycles with missing GPS fix -> skip (NaN breaks JSON.parse)
+                traj.append({'cycle': int(float(q[0])), 'lon': round(qlo, 3),
+                             'lat': round(qla, 3), 'time': q[1]})
             traj = traj[-14:]
             hasBGC = isBGC and any(('chl' in row or 'oxy' in row) for row in prof)
             return {'kind': 'argo', 'wmo': pid, 'cycle': int(float(cyc)), 'time': t,
@@ -483,12 +502,13 @@ def stage_argo():
             return None
 
     floats = []
-    with ThreadPoolExecutor(6) as ex:
+    with ThreadPoolExecutor(8) as ex:
         for res in ex.map(fetch_float, chosen):
             if res:
                 floats.append(res)
-                log('  argo ok', res['wmo'], len(res['profile']), 'lvls',
-                    'BGC' if res['hasBGC'] else '')
+                if len(floats) % 25 == 0:
+                    log(f'  argo progress: {len(floats)} floats fetched')
+    log('argo fetched:', len(floats), 'of', len(chosen))
     json.dump(floats, open(cpath, 'w'))
     log('argo saved:', len(floats), 'floats,', sum(1 for x in floats if x['hasBGC']), 'BGC')
 
@@ -499,10 +519,12 @@ def stage_gliders():
     cpath = f'{CACHE}/gliders.json'
     if os.path.exists(cpath):
         log('gliders cached'); return
-    log('=== stage gliders ===')
+    log('=== stage gliders (bbox OVERLAP — catches missions crossing the domain) ===')
+    # OVERLAP test (min<=east & max>=west), NOT containment: a mission that
+    # dips below 28°S or starts outside the box must still be found.
     hdr, rows = erddap_csv(f'{GDAC}/allDatasets.csv',
         'datasetID,minLongitude,maxLongitude,minLatitude,maxLatitude,minTime,maxTime'
-        '&minLongitude>=38&maxLongitude<=112&minLatitude>=-28&maxLatitude<=30')
+        '&minLongitude<=112&maxLongitude>=38&minLatitude<=30&maxLatitude>=-28')
     gliders = []
     for r in (rows or []):
         did = r[0]
@@ -516,6 +538,8 @@ def stage_gliders():
             tr = sorted(tr, key=lambda x: x[0])
             track = [{'lon': round(float(q[2]), 3), 'lat': round(float(q[1]), 3),
                       'd': round(fnum(q[3]) or 0, 1)} for q in tr if fnum(q[1]) is not None]
+            # keep only fixes inside the model domain (mission may extend past it)
+            track = [p for p in track if 38 <= p['lon'] <= 112 and -28 <= p['lat'] <= 30]
             if len(track) < 4:
                 continue
             tmax = tr[-1][0]
@@ -547,11 +571,13 @@ def stage_moorings():
     cpath = f'{CACHE}/moorings.json'
     if os.path.exists(cpath):
         log('moorings cached'); return
-    log('=== stage moorings (OSMC GTS) ===')
+    log('=== stage moorings (OSMC GTS — EVERY RAMA site, 365-day window) ===')
     box = 'latitude>=-28&latitude<=30&longitude>=38&longitude<=112'
+    # 365-day window: RAMA telemetry can pause for months between service
+    # cruises — a 3-week window silently drops half the array.
     hdr, rows = erddap_csv(f'{OSMC}/OSMCV4_DUO_PROFILES.csv',
         f'platform_code,latitude,longitude,time&{box}'
-        f'&time>=2026-08-01T00:00:00Z&platform_type="TROPICAL MOORED BUOYS"&distinct()',
+        f'&time>={days_ago(365)}&platform_type="TROPICAL MOORED BUOYS"&distinct()',
         timeout=240)
     sites = {}
     for r in (rows or []):
@@ -582,6 +608,63 @@ def stage_moorings():
     log('moorings saved:', len(moorings))
 
 # =============================================================================
+# STAGE: CTD casts — CCHDO / GO-SHIP repeat hydrography (OSMC ERDDAP mirror)
+# The PS explicitly names CTD data as an observation stream to co-display.
+# =============================================================================
+def stage_ctd():
+    cpath = f'{CACHE}/ctd.json'
+    if os.path.exists(cpath):
+        log('ctd cached'); return
+    log('=== stage CTD casts (CCHDO GO-SHIP) ===')
+    box = 'latitude>=-28&latitude<=30&longitude>=38&longitude<=112'
+    # all casts of the last ~12 years, newest cruises first
+    hdr, rows = erddap_csv(f'{OSMC}/cchdo_ctd.csv',
+        f'expocode,station,latitude,longitude,time&{box}&time>={days_ago(4400)}&distinct()',
+        timeout=240)
+    casts = {}
+    for r in (rows or []):
+        key = (r[0], r[1])
+        if key not in casts or r[4] > casts[key][4]:
+            casts[key] = r
+    log('CTD casts found:', len(casts))
+    # newest cruise first; subsample along-track so a 112-station section stays
+    # legible in 3-D (every 3rd station), cap total for asset size
+    by_cruise = {}
+    for (exp, st), r in casts.items():
+        by_cruise.setdefault(exp, []).append(r)
+    ctds = []
+    for exp in sorted(by_cruise, key=lambda e: max(x[4] for x in by_cruise[e]), reverse=True):
+        sts = sorted(by_cruise[exp], key=lambda x: x[4])
+        picked = sts[::3] if len(sts) > 40 else sts[::2] if len(sts) > 16 else sts
+        for r in picked:
+            if len(ctds) >= 60:
+                break
+            exp_, st, la, lo, t = r[0], r[1], float(r[2]), float(r[3]), r[4]
+            h, pr = erddap_csv(f'{OSMC}/cchdo_ctd.csv',
+                f'pressure,ctd_temperature,ctd_salinity,ctd_oxygen'
+                f'&expocode="{exp_}"&station="{st}"', timeout=240)
+            if not pr:
+                continue
+            prof = bin_profile(pr, 0, 1, 2, ioxy=3, levels=DEEP_LEVELS, pmax=6200)
+            prof = [p for p in prof if -3 < p['T'] < 40]
+            if len(prof) < 8:
+                continue
+            ctds.append({'kind': 'ctd', 'id': f'{exp_}/{st}',
+                         'expocode': exp_, 'station': st, 'time': t,
+                         'lon': round(lo, 3), 'lat': round(la, 3),
+                         'maxDepth': prof[-1]['d'],
+                         'program': 'GO-SHIP / CCHDO hydrography',
+                         'qc': 'CCHDO delayed-mode (bottle-calibrated)',
+                         'profile': prof,
+                         'source': f'osmc.noaa.gov cchdo_ctd {exp_} stn {st}'})
+            if len(ctds) % 10 == 0:
+                log(f'  ctd progress: {len(ctds)}')
+        if len(ctds) >= 60:
+            break
+    json.dump(ctds, open(cpath, 'w'))
+    log('ctd saved:', len(ctds), 'casts from', len({c["expocode"] for c in ctds}), 'cruises')
+
+# =============================================================================
 # STAGE: assemble observations.json
 # =============================================================================
 def stage_obs():
@@ -589,26 +672,38 @@ def stage_obs():
     argo = json.load(open(f'{CACHE}/argo.json'))
     gliders = json.load(open(f'{CACHE}/gliders.json'))
     moorings = json.load(open(f'{CACHE}/moorings.json'))
-    obs = {'schema': 'varuna.observations.v2',
+    ctd = json.load(open(f'{CACHE}/ctd.json')) if os.path.exists(f'{CACHE}/ctd.json') else []
+    obs = {'schema': 'varuna.observations.v3',
            'generated': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
            'domain': {'lon0': 38, 'lon1': 112, 'lat0': -28, 'lat1': 30},
-           'counts': {'argo': len(argo), 'gliders': len(gliders), 'moorings': len(moorings)},
-           'argo': argo, 'gliders': gliders, 'moorings': moorings,
+           'counts': {'argo': len(argo), 'gliders': len(gliders),
+                      'moorings': len(moorings), 'ctd': len(ctd)},
+           'argo': argo, 'gliders': gliders, 'moorings': moorings, 'ctd': ctd,
            'provenance': {
-               'argo': 'Argo GDAC via erddap.ifremer.fr (ArgoFloats / ArgoFloats-synthetic-BGC)',
-               'gliders': 'IOOS Glider DAC (gliders.ioos.us ERDDAP)',
-               'moorings': 'RAMA moored buoys, GTS real-time via OSMC ERDDAP (osmc.noaa.gov)'}}
-    json.dump(obs, open(f'{OUT}/observations.json', 'w'))
+               'argo': f'Argo GDAC via erddap.ifremer.fr (ArgoFloats / ArgoFloats-synthetic-BGC) — complete fleet, {ARGO_WINDOW_DAYS}-day window',
+               'gliders': 'IOOS Glider DAC (gliders.ioos.us ERDDAP), bbox-overlap discovery',
+               'moorings': 'RAMA moored buoys, GTS real-time via OSMC ERDDAP (osmc.noaa.gov), 365-day window',
+               'ctd': 'GO-SHIP / CCHDO repeat hydrography via OSMC ERDDAP (cchdo_ctd)'}}
+    # allow_nan=False guarantees the file is strict JSON — browsers' JSON.parse
+    # rejects bare NaN/Infinity, so any non-finite value must fail the build here.
+    def _clean(o):
+        if isinstance(o, dict):
+            return {k: _clean(v) for k, v in o.items()
+                    if not (isinstance(v, float) and not math.isfinite(v))}
+        if isinstance(o, list):
+            return [_clean(v) for v in o]
+        return o
+    json.dump(_clean(obs), open(f'{OUT}/observations.json', 'w'), allow_nan=False)
     log('observations.json:', obs['counts'])
 
 STAGES = {'woa': stage_woa, 'godas': stage_godas, 'chl': stage_chl, 'pack': stage_pack,
           'argo': stage_argo, 'gliders': stage_gliders, 'moorings': stage_moorings,
-          'obs': stage_obs}
+          'ctd': stage_ctd, 'obs': stage_obs}
 
 if __name__ == '__main__':
     which = sys.argv[1] if len(sys.argv) > 1 else 'all'
     if which == 'all':
-        for k in ['woa', 'godas', 'chl', 'argo', 'gliders', 'moorings', 'pack', 'obs']:
+        for k in ['woa', 'godas', 'chl', 'argo', 'gliders', 'moorings', 'ctd', 'pack', 'obs']:
             STAGES[k]()
     else:
         STAGES[which]()
