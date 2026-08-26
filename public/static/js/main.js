@@ -317,9 +317,12 @@ async function boot() {
 
     setupPicking(canvas);
 
-    // Debug/QA handle — lets the headless visual-regression harness in
-    // tools/dock_qa.mjs drive the timeline without synthesising input events.
-    window.VARUNA = { state, actions, UI };
+    // Debug/QA handle — lets the headless visual-regression harnesses in
+    // tools/dock_qa.mjs and tools/visual_qa.mjs drive the timeline, camera,
+    // labels and hazard layer without synthesising input events.
+    window.VARUNA = { state, actions, UI, Scene, Hazard, Fields };
+    window.__scene = Scene;
+    window.__hazard = Hazard;
 
     bootStatus('Ready.', 100);
     setTimeout(() => {

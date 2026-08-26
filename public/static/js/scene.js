@@ -12,6 +12,82 @@ export const W = DOMAIN.lon1 - DOMAIN.lon0;   // 74
 export const H = DOMAIN.lat1 - DOMAIN.lat0;   // 58
 const BASE_KM = 7.9;                          // diorama block bottom (km)
 
+// ---------------------------------------------------------------------------
+// Label typography contract (see the adaptive-label pass in Scene.update)
+//
+// LABEL_PX  scales the declared `size` of every text sprite into on-screen CSS
+//           pixels. A basin declared at size 40 therefore draws at ~40·0.62 ≈
+//           25 px cap height at ANY zoom — the cartographic convention, and the
+//           fix for labels ballooning as the camera closes in.
+// LABEL_MIN/MAX  world-height guard rails only — they must stay well clear of
+//           the working range or they become the thing that breaks constant
+//           sizing. They exist purely so a label cannot degenerate to zero, nor
+//           swell without bound if it ends up almost on the near plane.
+//
+// LABEL_GROW / LABEL_DAMP  the RELATIVE-size ceiling. Constant screen size is
+//           the right law while zooming IN — it is what stopped one sea name from
+//           spanning the viewport. Zooming OUT it is the wrong law: the basin
+//           shrinks toward a thumbnail while its name stays 25 px, so the type
+//           ends up dominating the feature it annotates (INDIAN OCEAN measured
+//           89% of the map's width at full zoom-out). So a label holds constant
+//           screen size only out to `near · LABEL_GROW`; past that the sizing
+//           distance tracks the camera at a damped rate, ^LABEL_DAMP, and the
+//           label shrinks along with the feature it names.
+//             Because on-screen px = capPx · ds/d, the pixel size gives up
+//           exactly the factor by which the relative size is restrained — one
+//           degree of freedom, no free lunch. DAMP=1 is constant-px (type
+//           overruns the map), DAMP=0 freezes world size (perfect proportion,
+//           names dissolve). 0.55 splits the difference: worst-case label width
+//           drops 89% → ~46% of the map. `near` is already the distance at which
+//           a tier is meant to be read, so this self-calibrates — basins damp
+//           late, city names early — and no call site declares anything new.
+// LABEL_FLOOR_PX  …but never damp a name below legibility; it holds here.
+// ---------------------------------------------------------------------------
+const LABEL_PX = 0.62;
+const LABEL_MIN = 0.04;
+const LABEL_MAX = 24.0;
+const LABEL_GROW = 1.15;
+const LABEL_DAMP = 0.55;
+const LABEL_FLOOR_PX = 13;
+// Type draws after every map layer (slice 20, isosurf 21, water 38, frame 46)
+// with depth testing off — see the note in makeTextSprite.
+const LABEL_ORDER = 60;
+// Screen-space gutter (px) added around a label's text box during collision
+// resolution — labels that merely touch still read as a collision.
+const LABEL_GUTTER = 5;
+// Casing weight as a fraction of type size. Deliberately restrained: a single
+// crisp stroke, no glow. See the note in makeTextSprite.
+const LABEL_CASE = 0.15;
+// Screen-space leading (px) between the lines of one stacked callout.
+const LABEL_LEAD = 3;
+
+// ---------------------------------------------------------------------------
+// Contrast floor for label fills.
+//
+// Every label is cased in near-black, so the glyph's own luminance decides
+// whether it reads. Semantic colours (IMD storm categories, variable accents)
+// are not chosen for luminance, and the darker ones sat around 4.5:1 — visible
+// as a shape, unreadable as text. liftForContrast() raises a fill toward white
+// along its own hue until it clears the target ratio, so the colour still
+// carries its meaning but the text is always readable.
+// ---------------------------------------------------------------------------
+const SRGB = v => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); };
+const relLum = (r, g, b) => 0.2126 * SRGB(r) + 0.7152 * SRGB(g) + 0.0722 * SRGB(b);
+
+function liftForContrast(css, target = 7.5, casingLum = 0.006) {
+  const m = /^#?([0-9a-f]{6})$/i.exec(String(css).trim());
+  if (!m) return css;                              // rgba()/named — leave alone
+  const n = parseInt(m[1], 16);
+  let r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255;
+  const need = target * (casingLum + 0.05) - 0.05;
+  // blend toward white in 6% steps; ≤17 iterations, and only at build time
+  for (let i = 0; i < 17 && relLum(r, g, b) < need; i++) {
+    r += (255 - r) * 0.06; g += (255 - g) * 0.06; b += (255 - b) * 0.06;
+  }
+  const h = v => Math.round(Math.min(255, v)).toString(16).padStart(2, '0');
+  return `#${h(r)}${h(g)}${h(b)}`;
+}
+
 export const Scene = {
   renderer: null, scene: null, camera: null, controls: null,
   terrainMat: null, waterMat: null, skirtMat: null, bathyTex: null,
@@ -644,23 +720,182 @@ export const Scene = {
     this.scene.add(eql);
   },
 
-  makeTextSprite(text, { size = 44, color = '#9db8d4', bg = null, weight = 600, font = 'Inter' } = {}) {
+  /**
+   * Map-grade text sprite.
+   *
+   * Labels sit on top of the field colormaps (thermal runs near-white/yellow at
+   * the hot end, algae near-white at the top), so flat tinted text disappeared
+   * over large parts of the domain. Every label is therefore CASED: one crisp
+   * dark stroke behind the fill, which reads against ANY underlying colour —
+   * pale yellow ocean, dark abyss or green land — without an opaque plate over
+   * the data.
+   *
+   * The casing is deliberately THIN (15% of type size, single stroke, no glow).
+   * An earlier pass stacked a blurred glow plus a doubled heavy stroke at 22%,
+   * chasing legibility that had actually been lost to a paint-order bug
+   * elsewhere. With that bug fixed the heavy treatment was pure surplus: at 22%
+   * the stroke of one letter merges into the next, so the counters of 'a', 'e',
+   * 'B' silt up and the whole word reads as a dark rounded plate with light
+   * scratches in it. A stroke is a casing only while it stays narrower than the
+   * space between the strokes of the type.
+   */
+  makeTextSprite(text, {
+    size = 44, color = '#9db8d4', bg = null, weight = 600, font = 'Inter',
+    halo = true, haloColor = 'rgba(6,10,16,0.92)', haloWidth = null, track = 0
+  } = {}) {
+    // Legibility floor. Callers legitimately want semantic colour — an IMD
+    // category tint, a variable's accent — but several of those hues (the blue
+    // 'D'/'DD' greys, the deep red 'SuCS') are dark enough that against the
+    // near-black casing the glyph had barely 4.5:1 and read as mud. Rather than
+    // audit every call site, the fill is lifted here until it clears WCAG AAA
+    // against the casing, preserving hue and saturation. No caller can now
+    // produce an illegible label.
+    color = liftForContrast(color);
+    // Authoring resolution is matched to the RENDERED size, with a small
+    // supersample for edge quality. The label pass draws a cap height of
+    // size·LABEL_PX screen pixels, so authoring at the nominal `size` would mean
+    // ~1.8× minification — and minification averages the thin dark casing into
+    // the light fill, which is exactly how the labels ended up as mid-grey mush
+    // over the warm ramp. Canvas text is vector, so authoring smaller costs
+    // nothing in sharpness.
+    const DPR = LABEL_PX * 1.35;
+    const fontSpec = w => `${weight} ${w}px ${font}`;
+    const meas = document.createElement('canvas').getContext('2d');
+    meas.font = fontSpec(size);
+    meas.letterSpacing = `${track}px`;
+    const tw = Math.ceil(meas.measureText(text).width);
+    // Casing width, and the canvas padding that has to contain it. `strokeText`
+    // centres the stroke on the outline, so only half of it lies outside the
+    // glyph — hence hw/2 plus a little optical margin. The old padding budgeted
+    // for the (now removed) blur and left every sprite with a large transparent
+    // border, which inflated the collision boxes and the apparent size alike.
+    const hw = haloWidth ?? Math.max(2, size * LABEL_CASE);
+    const pad = Math.ceil(hw * 0.5 + size * 0.16);
+    const w = tw + pad * 2, h = Math.ceil(size * 1.18) + pad;
+
     const c = document.createElement('canvas');
+    c.width = w * DPR; c.height = h * DPR;
     const ctx = c.getContext('2d');
-    ctx.font = `${weight} ${size}px ${font}`;
-    const w = Math.ceil(ctx.measureText(text).width) + 26, h = size + 22;
-    c.width = w; c.height = h;
-    const ctx2 = c.getContext('2d');
-    if (bg) { ctx2.fillStyle = bg; ctx2.beginPath(); ctx2.roundRect(0, 0, w, h, 12); ctx2.fill(); }
-    ctx2.font = `${weight} ${size}px ${font}`;
-    ctx2.fillStyle = color; ctx2.textAlign = 'center'; ctx2.textBaseline = 'middle';
-    ctx2.fillText(text, w / 2, h / 2 + 2);
+    ctx.scale(DPR, DPR);
+    if (bg) { ctx.fillStyle = bg; ctx.beginPath(); ctx.roundRect(0, 0, w, h, size * 0.28); ctx.fill(); }
+    ctx.font = fontSpec(size);
+    ctx.letterSpacing = `${track}px`;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    const cx = w / 2, cy = h / 2;
+    if (halo) {
+      // ONE stroke. Round joins so corners do not spike, and full opacity so
+      // there is nothing for filtering to dilute — that, not width or blur, is
+      // what makes a casing hold up when the label is minified.
+      ctx.lineWidth = hw;
+      ctx.lineJoin = 'round'; ctx.lineCap = 'round'; ctx.miterLimit = 2;
+      ctx.strokeStyle = 'rgba(4,7,12,0.95)';
+      ctx.strokeText(text, cx, cy);
+    }
+    ctx.fillStyle = color;
+    ctx.fillText(text, cx, cy);
+
     const tex = new THREE.CanvasTexture(c);
-    tex.anisotropy = 4;
-    const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false });
+    tex.anisotropy = 8;
+    // Linear (no mipmaps): mip levels are pre-averaged, so a mipped label blends
+    // its dark casing into its light fill and turns grey the moment it is
+    // minified at all. The label pass holds the sprite at a near-1:1 texel ratio
+    // anyway, so mipmaps buy nothing and cost legibility.
+    tex.minFilter = THREE.LinearFilter;
+    tex.magFilter = THREE.LinearFilter;
+    tex.generateMipmaps = false;
+    // Labels are MAP TYPE, not scene objects: they must be legible over the
+    // field, not shaded by it. The real reason the old labels washed out was
+    // paint order — a label at the default renderOrder 0 was overpainted by the
+    // semi-transparent slice (20) and water surface (38), so anything sitting
+    // over ocean got a yellow veil while the same label over dark land stayed
+    // crisp. Drawing last with depth testing off puts type on top of the map,
+    // which is where cartographic type belongs.
+    const mat = new THREE.SpriteMaterial({
+      map: tex, transparent: true, depthWrite: false, depthTest: false });
     const spr = new THREE.Sprite(mat);
-    spr.scale.set(w / size * 1.5, h / size * 1.5, 1);
+    spr.renderOrder = LABEL_ORDER;
+    const sx = w / size * 1.5, sy = h / size * 1.5;
+    spr.scale.set(sx, sy, 1);
+    // Geometry bookkeeping for the constant-screen-size pass in update():
+    //   baseScale — world size at scale factor 1 (aspect is preserved from it)
+    //   textPx    — the declared type size, i.e. the design intent
+    //   capFrac   — what fraction of the sprite's height is actual glyph, so
+    //               the pass can target a true on-screen cap height rather than
+    //               the padded canvas height
+    spr.userData.baseScale = [sx, sy];
+    spr.userData.textPx = size;
+    spr.userData.capFrac = size / h;
+    // Ink extents as a fraction of the sprite, so the collision pass can use the
+    // real text box instead of a guessed fraction of the padded canvas. These
+    // were hard-coded constants tuned against the old (much larger) padding, and
+    // silently became wrong the moment the casing was slimmed down.
+    spr.userData.inkFrac = [tw / w, (size * 1.02) / h];
     return spr;
+  },
+
+  /**
+   * Register a sprite with the adaptive-label pass in update().
+   *
+   *   near / far — the camera-distance band the label lives in (world units).
+   *                Fades in past `near`, out toward `far`.
+   *   base       — peak opacity inside the band.
+   *   ref        — camera distance at which the label draws at its natural
+   *                size; the pass compensates around it so apparent size stays
+   *                near-constant instead of ballooning as you zoom in.
+   *   prio       — collision priority. When two labels overlap on screen the
+   *                lower-priority one is suppressed, so a crowded basin (seven
+   *                historical cyclone tracks, say) thins out to the storms that
+   *                matter instead of overprinting into an unreadable pile.
+   *   stack      — optional group id. Labels sharing a stack id are the lines of
+   *                one multi-line callout, are meant to touch, and so are exempt
+   *                from colliding with each other.
+   *
+   * Exposed on Scene so other modules (hazard tracks, markers) get the same
+   * declutter + constant-apparent-size behaviour as the basemap labels.
+   */
+  registerLabel(spr, near, far, base = 1, ref = null, prio = 0, stack = null) {
+    spr.userData.band = [near, far, base];
+    spr.userData.refDist = ref ?? near * 1.85;
+    spr.userData.prio = prio;
+    spr.userData.stack = stack;
+    (this._adaptive ||= []).push(spr);
+    return spr;
+  },
+
+  /**
+   * Lay out the lines of one multi-line callout, top line first.
+   *
+   * THIS is what produced "SCS · Se**ARNAV**ic Storm". The lines were given
+   * separate WORLD positions a fixed number of world units apart, while the
+   * label pass sizes them in SCREEN space. Those two laws disagree with zoom:
+   * the gap between the lines scales as 1/d while the type does not, so there is
+   * exactly one distance at which the spacing is right. Closer in the lines drift
+   * apart; further out the gap collapses and the lines print through each other.
+   * The collision pass could never catch it either — lines of one callout share a
+   * `stack` id and are exempt from each other by design, which is correct: you do
+   * not want a storm's own category line suppressing its name.
+   *
+   * The fix is to stop describing the layout in world units. All lines share ONE
+   * anchor position and are separated in SCREEN space, via each sprite's
+   * `center` — the same transform that carries the sizing, so the stack is rigid
+   * at every zoom by construction.
+   *
+   * This function only records the ORDER. The leading itself has to be applied in
+   * the frame loop (see the stack pass in update) because the relative-size
+   * damping scales each line independently: a name at size 30 and its category
+   * line at size 23 do not stay in proportion once one of them is damped and the
+   * other is held by the legibility floor. Measured, the size-30 line rendered at
+   * 13.2 px cap while the size-23 line under it rendered at 14.7 px — so leading
+   * derived from the DESIGNED sizes put the second line 2.8 px inside the first.
+   * Only the actual rendered heights can be trusted.
+   */
+  stackLabels(sprites) {
+    sprites.forEach((s, i) => {
+      s.userData.stackOrder = i;                       // 0 = top line
+      s.center.y = 0.5;                                // set per-frame in update
+      s.userData.centerY = 0.5;
+    });
+    return sprites;
   },
 
   buildLabels() {
@@ -671,48 +906,64 @@ export const Scene = {
     //   · far view  → only ocean basins & INDIA
     //   · mid view  → seas, islands, ridges appear; giant basin text fades
     //   · close view→ cities & local features; regional text gone
-    const setBand = (s, near, far, base = 1) => { s.userData.band = [near, far, base]; };
+    // refDist = the camera distance at which the label renders at its natural
+    // size. The adaptive pass in update() compensates around it, so apparent
+    // size stays near-constant instead of ballooning as you zoom in.
+    // prio: basemap type yields to hazard callouts (which register at 50+), and
+    // within the basemap the graticule yields to place names.
+    const setBand = (s, near, far, base = 1, ref = null, prio = 10) =>
+      this.registerLabel(s, near, far, base, ref, prio);
+
+    // Label colours are deliberately LIGHT with a dark halo (see makeTextSprite):
+    // the old mid-tone blues vanished over the warm end of the thermal ramp and
+    // over the pale top of algae/speed. Light-on-dark-halo survives every ramp.
+    const C_OCEAN = '#dce8f4';   // ocean basins & seas
+    const C_LAND  = '#f0e2c4';   // land masses
+    const C_FLOOR = '#c2d2e2';   // seafloor features
+    const C_GRAT  = '#a8bccf';   // graticule
 
     // graticule labels — mid band only (useless when very far or very close)
     for (let lon = 40; lon <= 110; lon += 10) {
-      const s = this.makeTextSprite(`${lon}°E`, { size: 40, color: '#5a7896' });
+      const s = this.makeTextSprite(`${lon}°E`, { size: 34, color: C_GRAT, weight: 600 });
       const [x, z] = toWorld(lon, DOMAIN.lat0 + 0.4);
       s.position.set(x, 0.6, z + 1.6);
-      setBand(s, 14, 150, 0.9);
+      setBand(s, 14, 150, 0.85, 40, 2);
       group.add(s);
     }
     for (let lat = -20; lat <= 30; lat += 10) {
-      const s = this.makeTextSprite(lat === 0 ? 'EQ' : `${Math.abs(lat)}°${lat > 0 ? 'N' : 'S'}`, { size: 40, color: '#5a7896' });
+      const s = this.makeTextSprite(lat === 0 ? 'EQ' : `${Math.abs(lat)}°${lat > 0 ? 'N' : 'S'}`,
+        { size: 34, color: C_GRAT, weight: 600 });
       const [x, z] = toWorld(DOMAIN.lon0 + 0.4, lat);
       s.position.set(x - 1.8, 0.6, z);
-      setBand(s, 14, 150, 0.9);
+      setBand(s, 14, 150, 0.85, 40, 2);
       group.add(s);
     }
     // geographic labels — tiered zoom bands
-    //   [name, lon, lat, color, size, near, far]
+    //   [name, lon, lat, color, size, near, far, letter-tracking]
     const geoNames = [
-      // tier 0 · basins: only from afar
-      ['ARABIAN SEA',       64,   14,   '#7fa3c0', 62, 46, 900],
-      ['BAY OF BENGAL',     87.5, 12.5, '#7fa3c0', 62, 46, 900],
-      ['INDIAN OCEAN',      78,  -15,   '#7fa3c0', 70, 52, 900],
-      ['INDIA',             78.6, 21.5, '#c9b896', 66, 46, 900],
+      // tier 0 · basins: only from afar. Wide tracking = map-style basin naming.
+      ['ARABIAN SEA',       64,   14,   C_OCEAN, 40, 46, 900, 7],
+      ['BAY OF BENGAL',     87.5, 12.5, C_OCEAN, 40, 46, 900, 7],
+      ['INDIAN OCEAN',      78,  -15,   C_OCEAN, 44, 52, 900, 8],
+      ['INDIA',             78.6, 21.5, C_LAND,  42, 46, 900, 8],
       // tier 1 · seas & islands: mid zoom
-      ['Andaman Sea',       96.5,  9.5, '#6b8aa8', 42, 16, 90],
-      ['Laccadive Sea',     74,    6.5, '#6b8aa8', 38, 16, 80],
-      ['Somali Basin',      52,    2,   '#6b8aa8', 40, 16, 90],
-      ['Sri Lanka',         80.8,  7.8, '#b8a888', 34, 12, 70],
-      ['Sumatra',          100.5, -1.5, '#b8a888', 40, 14, 80],
-      ['Madagascar',        47,  -20.5, '#b8a888', 42, 14, 80],
+      ['Andaman Sea',       96.5,  9.5, C_OCEAN, 34, 16, 90, 1],
+      ['Laccadive Sea',     74,    6.5, C_OCEAN, 32, 16, 80, 1],
+      ['Somali Basin',      52,    2,   C_OCEAN, 33, 16, 90, 1],
+      ['Sri Lanka',         80.8,  7.8, C_LAND,  29, 12, 70, 0],
+      ['Sumatra',          100.5, -1.5, C_LAND,  33, 14, 80, 0],
+      ['Madagascar',        47,  -20.5, C_LAND,  34, 14, 80, 0],
       // tier 2 · seafloor features: mid-close zoom
-      ['Ninety East Ridge', 90.2, -8,   '#5a7896', 34, 12, 60],
-      ['Carlsberg Ridge',   61,    4,   '#5a7896', 34, 12, 60]
+      ['Ninety East Ridge', 90.2, -8,   C_FLOOR, 28, 12, 60, 0],
+      ['Carlsberg Ridge',   61,    4,   C_FLOOR, 28, 12, 60, 0]
     ];
-    for (const [name, lon, lat, color, sz, near, far] of geoNames) {
-      const s = this.makeTextSprite(name, { size: sz, color, weight: 700 });
+    for (const [name, lon, lat, color, sz, near, far, track] of geoNames) {
+      const s = this.makeTextSprite(name, { size: sz, color, weight: 700, track });
       const [x, z] = toWorld(lon, lat);
       const e = this.dispAt(lon, lat);
       s.position.set(x, e > 0 ? (e / 1000) * this.landScale + 1.3 : 0.9, z);
-      setBand(s, near, far);
+      // basins (far band 900) outrank seas (~80) outrank ridges (~60)
+      setBand(s, near, far, 1, null, 10 + Math.round(far / 100));
       group.add(s);
     }
     // city markers — close zoom only
@@ -727,9 +978,9 @@ export const Scene = {
       const dot = new THREE.Mesh(new THREE.SphereGeometry(0.16, 10, 8),
         new THREE.MeshBasicMaterial({ color: 0xffd9a0, transparent: true }));
       dot.position.set(x, y, z);
-      const s = this.makeTextSprite(name, { size: 34, color: '#e8d5b0', weight: 600 });
+      const s = this.makeTextSprite(name, { size: 26, color: '#ffeccd', weight: 600 });
       s.position.set(x, y + 1.1, z);
-      setBand(s, 6, 46);
+      setBand(s, 6, 46, 1, 15, 8);
       s.userData.dot = dot;          // dot follows its label's visibility
       group.add(dot, s);
     }
@@ -768,25 +1019,172 @@ export const Scene = {
   update(dt, elapsed) {
     this.waterMat.uniforms.uTime.value = elapsed;
     this.skyMat.uniforms.uTime.value = elapsed;
-    // adaptive labels: each sprite has a zoom band [near, far] — fully
-    // visible inside, smooth fade at both ends. Keeps the screen uncluttered
-    // at every zoom level (basins from afar, cities up close).
-    if (this.labelGroup && this.labelGroup.visible) {
+    // ---- adaptive labels ---------------------------------------------------
+    // Two jobs, both per-frame:
+    //
+    // 1 · DECLUTTER. Each sprite carries a zoom band [near, far] in world units
+    //     of camera-to-label distance: fully visible inside, smooth fade at
+    //     both ends. Far view → basins only; mid → seas, islands, ridges;
+    //     close → cities and local features.
+    //
+    // 2 · CONSTANT SCREEN SIZE. Sprites are scaled in WORLD units, so their
+    //     on-screen size grows as 1/distance — zooming into the Bay of Bengal
+    //     used to leave a single label spanning the viewport. We solve the
+    //     perspective projection exactly for the world height that renders at a
+    //     fixed pixel cap height:
+    //
+    //         px = worldH / (2·d·tan(fov/2)) · viewportH
+    //     ⇒   worldH = targetPx / viewportH · 2·d·tan(fov/2)
+    //
+    //     so the label holds its designed type size at every zoom level, the
+    //     way type behaves on a real map. `capFrac` converts between the padded
+    //     canvas height and the glyph cap height so the target really is the
+    //     size of the letters, not of the transparent margin.
+    //
+    // 2b · RELATIVE-SIZE CEILING. Constant screen size is only the right law in
+    //     one direction. Zooming out, the feature shrinks toward a thumbnail
+    //     while its name stays 25 px, so BAY OF BENGAL ends up wider than the
+    //     bay. Past `near · LABEL_GROW` the world height is therefore frozen and
+    //     the label shrinks with the map, holding its proportion to the feature —
+    //     down to a legibility floor, below which it holds instead.
+    //
+    // 3 · COLLISION DECLUTTER. Because sizing is now constant in SCREEN space,
+    //     crowding is a screen-space problem: seven cyclone callouts in one
+    //     basin overprint into an unreadable pile. Labels are projected to
+    //     screen rects and the lower-priority one of any overlapping pair is
+    //     dropped — the standard cartographic label-placement rule.
+    if (this._adaptive) {
       const cp = this.camera.position;
       const sm = (e0, e1, x) => {
         const t = Math.min(1, Math.max(0, (x - e0) / (e1 - e0)));
         return t * t * (3 - 2 * t);
       };
-      for (const ch of this.labelGroup.children) {
-        if (!ch.isSprite || !ch.userData.band) continue;
+      const cv = this.renderer.domElement;
+      const vw = cv.clientWidth || 1600, vh = cv.clientHeight || 900;
+      const tanH = Math.tan(this.camera.fov * Math.PI / 360);
+      const k = 2 * tanH / vh;                    // world units per pixel, per unit distance
+      const wp = new THREE.Vector3();
+      const live = [];
+      // A label inside a hidden group (hazard tracks switched off, say) is not
+      // on screen, so it must neither be measured nor allowed to claim a
+      // collision box — otherwise an invisible label suppresses a visible one.
+      const shown = o => { for (let n = o.parent; n; n = n.parent) if (!n.visible) return false; return true; };
+      for (const ch of this._adaptive) {
+        if (!ch.parent || !shown(ch)) continue;     // detached or hidden — skip
         const [near, far, base = 1] = ch.userData.band;
-        const d = ch.position.distanceTo(cp);
+        ch.getWorldPosition(wp);
+        const d = wp.distanceTo(cp);
         // ease in past `near`, ease out toward `far`
         const a = sm(near * 0.72, near, d) * (1 - sm(far * 0.78, far, d)) * base;
         ch.material.opacity = a;
         ch.visible = a > 0.02;
+        const bs = ch.userData.baseScale;
+        let hPx = 0;
+        if (ch.visible && bs) {
+          // desired cap height on screen, in CSS pixels
+          const capPx = (ch.userData.textPx || 34) * LABEL_PX;
+          const totalPx = capPx / (ch.userData.capFrac || 0.7);
+          // Distance used for sizing. Beyond the hold distance we deliberately
+          // STOP tracking the camera: the world height freezes at its value
+          // there, so from that point outward the label shrinks on screen at the
+          // same 1/d rate as the terrain it labels, and can never grow to
+          // dominate its own feature. Pulling back to a legibility floor is
+          // preferable to letting the type outgrow the map.
+          //   Past `hold` we damp how fast the sizing distance tracks the camera:
+          //   ds = hold·(d/hold)^LABEL_DAMP. The exponent is the whole knob, and
+          //   the tradeoff it sets is unavoidable — with px = capPx·ds/d, the
+          //   pixel size falls by exactly the factor the relative size is held
+          //   back by. 1 is the old law (constant px, type overruns the map: the
+          //   basin names reached 89% of the map's width at full zoom-out); 0
+          //   freezes world size (perfect proportion, but the names shrink away).
+          //   0.55 splits it: the widest label drops from 89% to ~46% of the map
+          //   while still ceding half the shrink to legibility. Smooth, with no
+          //   discontinuity at the join, because ds is continuous at d = hold.
+          const hold = near * LABEL_GROW;
+          let ds = d <= hold ? d : hold * Math.pow(d / hold, LABEL_DAMP);
+          // Legibility floor. px = capPx·ds/d, so pinning px at the floor means
+          // ds = d·LABEL_FLOOR_PX/capPx — a name that has damped its way down to
+          // unreadable holds there rather than dissolving.
+          ds = Math.max(ds, d * (LABEL_FLOOR_PX / capPx));
+          // exact world height for that pixel height at the sizing distance…
+          let f = (totalPx * k * ds) / bs[1];
+          // …clamped so a label can never eat the viewport up close nor vanish
+          // to sub-pixel mush far out (it fades via the band anyway)
+          f = Math.min(f, LABEL_MAX / bs[1]);
+          f = Math.max(f, LABEL_MIN / bs[1]);
+          ch.scale.set(bs[0] * f, bs[1] * f, 1);
+          hPx = (bs[1] * f) / (k * d);
+          // project the anchor to screen space for the collision pass
+          wp.project(this.camera);
+          if (wp.z < 1) {
+            // A label displaced from its anchor via sprite.center does not draw
+            // its ink at the anchor, so the collision box has to follow. Stacked
+            // lines are excluded here and offset by the stack pass below instead:
+            // their centerY is a leftover from LAST frame at this point, so
+            // applying it now would double-count once the stack pass runs.
+            const offY = ch.userData.stackOrder === undefined
+              ? ((ch.userData.centerY ?? 0.5) - 0.5) * hPx : 0;
+            live.push({
+              ch, a,
+              x: (wp.x * 0.5 + 0.5) * vw,
+              y: (-wp.y * 0.5 + 0.5) * vh + offY,
+              w: hPx * (bs[0] / bs[1]), h: hPx,
+              ink: ch.userData.inkFrac || [0.94, 0.62],
+              prio: ch.userData.prio || 0, d,
+              stack: ch.userData.stack || null
+            });
+          }
+        }
         const dot = ch.userData.dot;
         if (dot) { dot.material.opacity = Math.max(a, 0.15); dot.visible = a > 0.02 || d < 60; }
+      }
+      // ---- stacked callouts: lay the lines out from MEASURED heights --------
+      // Each line has just been scaled independently (the damping and the
+      // legibility floor do not preserve the ratio between a size-30 name and
+      // its size-23 category line), so the leading can only be computed now,
+      // from what the lines actually measure this frame. Build upward from the
+      // shared anchor, giving every line its own true height plus LABEL_LEAD.
+      const stacks = new Map();
+      for (const L of live) {
+        if (L.ch.userData.stackOrder === undefined) continue;
+        if (!stacks.has(L.stack)) stacks.set(L.stack, []);
+        stacks.get(L.stack).push(L);
+      }
+      for (const lines of stacks.values()) {
+        lines.sort((p, q) => q.ch.userData.stackOrder - p.ch.userData.stackOrder);
+        let cursor = 0;                                  // px above the anchor
+        for (const L of lines) {
+          const inkH = L.h * (L.ink ? L.ink[1] : 0.62);
+          const up = cursor + inkH / 2;
+          // center.y is in sprite-height units; +y moves the sprite up-screen.
+          L.ch.center.y = 0.5 - up / L.h;
+          L.ch.userData.centerY = L.ch.center.y;
+          L.y -= up;                                     // collision box follows
+          cursor += inkH + LABEL_LEAD;
+        }
+      }
+      // Resolve overlaps: strongest claim first (priority, then proximity, then
+      // opacity), and suppress anything whose box intersects an already-placed
+      // one. A little vertical slack keeps stacked callout lines together.
+      live.sort((p, q) => q.prio - p.prio || p.d - q.d || q.a - p.a);
+      const placed = [];
+      for (const L of live) {
+        // The glyph box plus a little breathing room: two labels that merely
+        // touch still read as a collision. The sprite canvas carries transparent
+        // padding, so the box is the measured INK box, not the canvas.
+        const bw = L.w * L.ink[0] + LABEL_GUTTER, bh = L.h * L.ink[1] + LABEL_GUTTER;
+        const x0 = L.x - bw / 2, x1 = L.x + bw / 2;
+        const y0 = L.y - bh / 2, y1 = L.y + bh / 2;
+        let hit = false;
+        for (const P of placed) {
+          // Lines of the same callout (a storm's NAME / category / wind stack)
+          // are one logical label and are MEANT to sit tight against each other,
+          // so they never suppress one another.
+          if (P.stack && P.stack === L.stack) continue;
+          if (x0 < P.x1 && x1 > P.x0 && y0 < P.y1 && y1 > P.y0) { hit = true; break; }
+        }
+        if (hit) L.ch.visible = false;
+        else placed.push({ x0, x1, y0, y1, stack: L.stack });
       }
     }
     this.controls.update();
