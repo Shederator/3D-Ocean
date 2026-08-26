@@ -1,6 +1,9 @@
 import { Hono } from 'hono'
+import { api } from './api'
 
 const app = new Hono()
+
+app.route('/api', api)
 
 const page = `<!DOCTYPE html>
 <html lang="en">

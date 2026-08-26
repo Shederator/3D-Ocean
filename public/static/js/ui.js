@@ -53,6 +53,7 @@ export function buildUI(state, actions) {
       </button>
       <div id="tb-identity-right">
         <button class="meta-chip" id="btn-sources" title="Data sources"><i class="fa-solid fa-database"></i><span class="mc-v">Sources</span></button>
+        <button class="meta-chip hz-chip" id="btn-hazard" title="Hazard & prediction console (H)"><i class="fa-solid fa-triangle-exclamation"></i><span class="mc-v">Hazards</span><span class="hz-badge" id="hz-badge">3</span></button>
         <button class="meta-chip" id="btn-stats" title="Domain statistics"><i class="fa-solid fa-chart-simple"></i><span class="mc-v">Statistics</span></button>
         <button class="meta-chip" id="btn-help" title="About VARUNA"><i class="fa-solid fa-circle-question"></i></button>
         <button class="meta-chip" id="btn-tour" title="Guided tour (G)"><i class="fa-solid fa-route"></i><span class="mc-v">Tour</span></button>
@@ -103,7 +104,19 @@ export function buildUI(state, actions) {
             <button data-sec="bob">BoB 88°E</button>
             <button data-sec="as">AS 65°E</button>
           </div>
+          <div class="sp-note">or draw a custom line with the Transect analysis tool below</div>
         </div>
+      </section>
+
+      <section class="sec">
+        <h2 class="sec-title">Analysis tools <span class="sec-note">click-to-query</span></h2>
+        <div class="mode-row" id="ana-row">
+          <button class="mode-btn" data-ana="point" title="Interrogate a single water column"><i class="fa-solid fa-crosshairs"></i><span>Point</span></button>
+          <button class="mode-btn" data-ana="transect" title="Draw a custom vertical section"><i class="fa-solid fa-draw-polygon"></i><span>Transect</span></button>
+          <button class="mode-btn" data-ana="area" title="Region statistics over a box"><i class="fa-solid fa-vector-square"></i><span>Area</span></button>
+        </div>
+        <div id="ana-hint"></div>
+        <button class="mini-btn" id="ana-clear" style="width:100%;margin-top:8px"><i class="fa-solid fa-eraser"></i> Clear analysis overlays</button>
       </section>
 
       <section class="sec">
@@ -170,6 +183,8 @@ export function buildUI(state, actions) {
           <div class="hint"><span>Play / pause</span><kbd>space</kbd></div>
           <div class="hint"><span>Step pentad</span><kbd>←</kbd><kbd>→</kbd></div>
           <div class="hint"><span>Depth</span><kbd>[</kbd><kbd>]</kbd></div>
+          <div class="hint"><span>Point / Transect / Area</span><kbd>P</kbd><kbd>T</kbd><kbd>R</kbd></div>
+          <div class="hint"><span>Hazards</span><kbd>H</kbd></div>
         </div>
       </section>
     </div>
@@ -248,6 +263,22 @@ export function buildUI(state, actions) {
       <circle class="cmp-hub" cx="17" cy="17" r="1.5"/>
     </svg>
   </button>
+
+  <aside id="analysis-panel" class="surface">
+    <div class="pnl-head">
+      <h3 id="ana-title">Analysis</h3>
+      <button class="icon-btn sm" id="ana-close"><i class="fa-solid fa-xmark"></i></button>
+    </div>
+    <div id="ana-body" class="pnl-scroll"></div>
+  </aside>
+
+  <aside id="hazard-panel" class="surface">
+    <div class="pnl-head">
+      <h3><i class="fa-solid fa-triangle-exclamation" style="color:var(--warn,#d98a6a);margin-right:7px"></i>Hazard &amp; Prediction Console</h3>
+      <button class="icon-btn sm" id="hz-close"><i class="fa-solid fa-xmark"></i></button>
+    </div>
+    <div id="hz-body" class="pnl-scroll"></div>
+  </aside>
 
   <aside id="stats-panel" class="surface">
     <div class="pnl-head">
@@ -380,6 +411,23 @@ export function buildUI(state, actions) {
   $('cnt-argo').textContent = Fleet.argo.length;
   $('cnt-glider').textContent = Fleet.gliders.length;
   $('cnt-mooring').textContent = Fleet.moorings.length;
+
+  // ------------------------------------------------------- analysis tools
+  $('ana-row').addEventListener('click', e => {
+    const b = e.target.closest('.mode-btn');
+    if (b) actions.setAnalysisMode(b.dataset.ana);
+  });
+  $('ana-clear').onclick = () => { actions.clearAnalysis(); toast('Analysis overlays cleared', 'fa-eraser'); };
+  $('ana-close').onclick = () => $('analysis-panel').classList.remove('open');
+
+  // ------------------------------------------------------- hazards
+  $('btn-hazard').onclick = () => {
+    const open = $('hazard-panel').classList.contains('open');
+    if (open) { $('hazard-panel').classList.remove('open'); actions.setHazardMode(false); }
+    else actions.openHazards();
+    $('btn-hazard').classList.toggle('active', !open);
+  };
+  $('hz-close').onclick = () => { $('hazard-panel').classList.remove('open'); $('btn-hazard').classList.remove('active'); actions.setHazardMode(false); };
 
   // ------------------------------------------------------- iso / section
   $('iso-slider').oninput = e => {
@@ -586,6 +634,9 @@ export function buildUI(state, actions) {
     else if (e.key === 'Escape') {
       actions.selectInstrument(null);
       $('stats-panel').classList.remove('open'); $('btn-stats').classList.remove('active');
+      $('analysis-panel').classList.remove('open');
+      $('hazard-panel').classList.remove('open'); $('btn-hazard').classList.remove('active');
+      actions.setAnalysisMode(null);
       $('modal-scrim').classList.remove('open');
     }
     else if (e.key === 'ArrowRight') actions.stepTime(1);
@@ -595,6 +646,10 @@ export function buildUI(state, actions) {
     else if (e.key >= '1' && e.key <= '5') actions.setVariable(VARIABLES[+e.key - 1].id);
     else if (e.key === 'a' || e.key === 'A') actions.toggleAnomaly();
     else if (e.key === 'g' || e.key === 'G') actions.startTour();
+    else if (e.key === 'h' || e.key === 'H') $('btn-hazard').click();
+    else if (e.key === 'p' || e.key === 'P') actions.setAnalysisMode('point');
+    else if (e.key === 't' || e.key === 'T') actions.setAnalysisMode('transect');
+    else if (e.key === 'r' || e.key === 'R') actions.setAnalysisMode('area');
   });
 
   return UI;
@@ -923,6 +978,22 @@ function showSources() {
     <div class="src-item"><span class="si-ic" style="--ic:#6fb894"><i class="fa-solid fa-mountain"></i></span>
       <span><div class="si-name">Bathymetry — ETOPO / GEBCO subset</div><div class="si-desc">Real elevation grid (this prototype ships an actual 0.125° ETOPO1-derived grid)</div></span>
       <span class="badge live">loaded</span></div>
+    <div class="src-item"><span class="si-ic" style="--ic:#d98a6a"><i class="fa-solid fa-hurricane"></i></span>
+      <span><div class="si-name">Cyclone best tracks — IBTrACS v04r01 (NOAA NCEI)</div><div class="si-desc">Real North-Indian-basin tracks shipped in-app (MOCHA, BIPARJOY, MICHAUNG, REMAL, TEJ, DANA, FENGAL) · CSV/NetCDF</div></span>
+      <span class="badge live">loaded (real)</span></div>
+    <div class="src-item"><span class="si-ic" style="--ic:#7fa8cc"><i class="fa-solid fa-file-code"></i></span>
+      <span><div class="si-name">Real Argo sample — WMO 2902264 (Bay of Bengal)</div><div class="si-desc">Actual ERDDAP tabledap response shipped at <code>/static/data/samples/</code> — documents the exact ingestion schema</div></span>
+      <span class="badge live">loaded (real)</span></div>
+    <h4>REST API surface (live in this prototype)</h4>
+    <p style="margin-bottom:8px">The frontend can already speak to a lightweight REST layer whose contracts mirror ERDDAP/OPeNDAP responses — swap the mock handlers for xarray/PyNIO services without touching UI code:</p>
+    <table class="meta-table">
+      <tr><td><code>GET /api/capabilities</code></td><td>datasets, variables, grid, time axis</td></tr>
+      <tr><td><code>GET /api/point</code></td><td>column extraction · lon, lat, var, t</td></tr>
+      <tr><td><code>GET /api/section</code></td><td>transect curtain · A→B trajectory subset</td></tr>
+      <tr><td><code>GET /api/area-stats</code></td><td>bbox reduction · mean/min/max/σ</td></tr>
+      <tr><td><code>GET /api/platforms</code></td><td>Argo/glider/mooring registry + profiles</td></tr>
+      <tr><td><code>GET /api/hazards/tracks</code></td><td>IBTrACS best tracks + forecast advisory</td></tr>
+    </table>
     <h4>Extensible parser registry</h4>
     <p>Each source is a plugin implementing <code>parse() → {geometry, levels, values, meta}</code>. Adding CTD casts, HF-radar surface currents, ADCP sections or ML-derived products requires only a new parser module — the 3D engine, colour scales and inspector bind automatically. Interfaces follow <code>OGC WMS/WCS</code> and <code>CF conventions</code> for interoperability with national portals.</p>
   `);
