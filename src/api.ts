@@ -327,52 +327,87 @@ api.get('/live/observations', async (c) => {
 })
 
 // ---- lazy profile hydration: full latest profile of one float on demand ----
+// A float whose upstream record is unusable (too few levels / no data) gets a
+// structured 200 `{available:false}` response — NOT an error status. This is
+// negative-cached at the edge like any other result, so the browser console
+// stays clean and repeat lookups cost ~ms.
 api.get('/live/profile/:wmo', async (c) => {
   const wmo = c.req.param('wmo').replace(/[^0-9]/g, '')
   if (!wmo) return bad(c, 'wmo required')
+  const noProfile = () => ({
+    schema: 'varuna.live.profile.v1', wmo, available: false,
+    generated: new Date().toISOString(),
+    note: 'no usable profile upstream for this platform (too few valid levels)'
+  })
   return cachedJSON(c, `/__cache/live-profile-${wmo}`, async () => {
+    // 480-day window: same as the offline pipeline — yields the full recent
+    // drift trajectory (one GPS fix per cycle), not just the newest surfacing.
+    // NOTE: deliberately NO 'pres<=10' filter — it 404s for many floats and
+    // was the root cause of floats shipping with no movement history.
     const fixes = await erddapCSV(`${IFREMER}/ArgoFloats.csv`,
-      `cycle_number,time,latitude,longitude&platform_number="${wmo}"&time>=${isoDaysAgo(45)}&distinct()`)
-    if (!fixes || !fixes.length) return null
-    fixes.sort((a, b) => (a[1] < b[1] ? 1 : -1))
-    const [cyc, t, la, lo] = fixes[0]
-    const raw = await erddapCSV(`${IFREMER}/ArgoFloats.csv`,
-      `pres,temp,psal&platform_number="${wmo}"&cycle_number=${Math.round(parseFloat(cyc))}`)
-    if (!raw) return null
+      `cycle_number,time,latitude,longitude&platform_number="${wmo}"&time>=${isoDaysAgo(480)}&distinct()`)
+    if (!fixes) return null                    // upstream down → genuine 502
+    if (!fixes.length) return noProfile()      // float has no recent record
+    // build trajectory: one fix per cycle, chronological, finite coords only
+    const seen = new Set<string>()
+    const traj: { cycle: number, lon: number, lat: number, time: string }[] = []
+    for (const f of [...fixes].sort((a, b) => (a[1] < b[1] ? -1 : 1))) {
+      if (seen.has(f[0])) continue
+      const la2 = parseFloat(f[2]), lo2 = parseFloat(f[3])
+      // NaN descent fix — do NOT mark the cycle seen: its real surfacing
+      // GPS fix follows later in the same cycle
+      if (!isFinite(la2) || !isFinite(lo2)) continue
+      seen.add(f[0])
+      traj.push({ cycle: Math.round(parseFloat(f[0])), lon: +lo2.toFixed(3), lat: +la2.toFixed(3), time: f[1] })
+    }
+    const trajectory = traj.slice(-24)
+    if (!trajectory.length) return noProfile() // no valid GPS fixes at all
     // bin to clean levels (same levels as the offline pipeline)
     const LEVELS = [0, 5, 10, 15, 20, 30, 40, 50, 60, 80, 100, 120, 150, 200, 250, 300,
       400, 500, 600, 700, 800, 900, 1000, 1200, 1400, 1600, 1800, 2000]
-    const buckets = new Map<number, { T: number[], S: number[] }>()
-    for (const r of raw) {
-      const p = parseFloat(r[0]), T = parseFloat(r[1]), S = parseFloat(r[2])
-      if (!isFinite(p) || !isFinite(T) || p < 0 || p > 2100) continue
-      let k = 0, best = Infinity
-      for (let i = 0; i < LEVELS.length; i++) {
-        const d = Math.abs(LEVELS[i] - p)
-        if (d < best) { best = d; k = i }
+    const binCycle = (raw: string[][]) => {
+      const buckets = new Map<number, { T: number[], S: number[] }>()
+      for (const r of raw) {
+        const p = parseFloat(r[0]), T = parseFloat(r[1]), S = parseFloat(r[2])
+        if (!isFinite(p) || !isFinite(T) || p < 0 || p > 2100) continue
+        let k = 0, best = Infinity
+        for (let i = 0; i < LEVELS.length; i++) {
+          const d = Math.abs(LEVELS[i] - p)
+          if (d < best) { best = d; k = i }
+        }
+        if (best > Math.max(6, LEVELS[k] * 0.25)) continue
+        if (!buckets.has(k)) buckets.set(k, { T: [], S: [] })
+        const b = buckets.get(k)!
+        b.T.push(T)
+        if (isFinite(S) && S > 2 && S < 42) b.S.push(S)
       }
-      if (best > Math.max(6, LEVELS[k] * 0.25)) continue
-      if (!buckets.has(k)) buckets.set(k, { T: [], S: [] })
-      const b = buckets.get(k)!
-      b.T.push(T)
-      if (isFinite(S) && S > 2 && S < 42) b.S.push(S)
+      return [...buckets.keys()].sort((a, b) => a - b).map(k => {
+        const b = buckets.get(k)!
+        const T = b.T.reduce((s, v) => s + v, 0) / b.T.length
+        const row: any = { d: LEVELS[k], T: +T.toFixed(3) }
+        if (b.S.length) row.S = +(b.S.reduce((s, v) => s + v, 0) / b.S.length).toFixed(3)
+        return row
+      })
     }
-    const profile = [...buckets.keys()].sort((a, b) => a - b).map(k => {
-      const b = buckets.get(k)!
-      const T = b.T.reduce((s, v) => s + v, 0) / b.T.length
-      const row: any = { d: LEVELS[k], T: +T.toFixed(3) }
-      if (b.S.length) row.S = +(b.S.reduce((s, v) => s + v, 0) / b.S.length).toFixed(3)
-      return row
-    })
-    if (profile.length < 6) return null
-    return {
-      schema: 'varuna.live.profile.v1',
-      wmo, cycle: Math.round(parseFloat(cyc)), time: t,
-      lat: +parseFloat(la).toFixed(3), lon: +parseFloat(lo).toFixed(3),
-      profile,
-      generated: new Date().toISOString(),
-      provenance: `Argo GDAC via erddap.ifremer.fr, float ${wmo} cycle ${cyc}, edge-cached`
+    // walk the newest surfacings backwards until a cycle yields a usable
+    // profile — a thin/failed latest cycle must not blank the whole float
+    for (const fix of [...trajectory].reverse().slice(0, 3)) {
+      const raw = await erddapCSV(`${IFREMER}/ArgoFloats.csv`,
+        `pres,temp,psal&platform_number="${wmo}"&cycle_number=${fix.cycle}`)
+      if (!raw) continue
+      const profile = binCycle(raw)
+      if (profile.length < 6) continue
+      return {
+        schema: 'varuna.live.profile.v1',
+        wmo, cycle: fix.cycle, time: fix.time,
+        lat: fix.lat, lon: fix.lon,
+        profile,
+        trajectory,           // full recent drift history (one fix per cycle)
+        generated: new Date().toISOString(),
+        provenance: `Argo GDAC via erddap.ifremer.fr, float ${wmo} cycle ${fix.cycle}, edge-cached`
+      }
     }
+    return noProfile()
   })
 })
 

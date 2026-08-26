@@ -127,3 +127,18 @@ node tools/dock_qa.mjs http://localhost:3000 /tmp/dockqa
 - **Status**: ✅ Active in sandbox
 - **Tech Stack**: Hono + TypeScript + Three.js + TailwindCSS-free custom dark UI
 - **Last Updated**: 2026-08-26 (complete live fleet + CTD + honest time semantics + instant 3-tier live-data architecture)
+
+## Movement history & hydration guarantees (latest)
+- **Every Argo float ships with drift trajectory** (≥2 GPS fixes; 96% have 20+). Root causes fixed:
+  - dropped the `pres<=10` ERDDAP filter that 404'd for many floats (empty movement history)
+  - NaN "descent" fixes no longer mask a cycle's real surfacing GPS fix
+- `/api/live/profile/:wmo` now returns the full 480-day drift `trajectory` alongside the profile,
+  walks up to 3 recent cycles if the newest one is thin, and answers `{available:false}` (HTTP 200,
+  negative-cached) instead of 502 when a platform genuinely has no usable record.
+- Frontend `hydrateMissing()` background queue: any float arriving via the slim live index gets its
+  full profile + trajectory hydrated (4-way concurrent, non-blocking); floats with no usable
+  upstream record are removed — no bare marker ever sits in the scene.
+- Playback now steps on the raw wall clock (multi-pentad catch-up per frame), so animation speed is
+  honest even on slow GPUs.
+- `tools/e2e_verify.mjs`: headless end-to-end harness (boot, fleet completeness, movement history,
+  playback, all variables/modes, inspector, hazards) — ALL PASS.

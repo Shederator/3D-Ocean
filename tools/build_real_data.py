@@ -475,20 +475,27 @@ def stage_argo():
                 la, lo = float(r[3]), float(r[4])
             if len(prof) < 8:
                 return None
+            # DRIFT TRAJECTORY — one GPS fix per cycle. NOTE: no 'pres<=10'
+            # filter here! Many floats report no row with pres<=10 in the
+            # position context, which 404s the query and silently ships an
+            # EMPTY movement history. distinct() on (cycle,time,lat,lon)
+            # already collapses to one fix per cycle without any pres filter.
             h3, tr = erddap_csv(f'{IFR}/ArgoFloats.csv',
                 f'cycle_number,time,latitude,longitude&platform_number="{pid}"'
-                f'&time>={days_ago(480)}&pres<=10&distinct()')
+                f'&time>={days_ago(480)}&distinct()')
             traj, seen = [], set()
             for q in sorted(tr or [], key=lambda x: x[1]):
                 if q[0] in seen:
                     continue
+                qla, qlo = fnum(q[2]), fnum(q[3])
+                if qla is None or qlo is None:
+                    continue          # NaN descent fix -> keep looking: the same
+                                      # cycle's REAL surfacing fix comes later
+                                      # (mark seen only on a VALID fix!)
                 seen.add(q[0])
-                qla, qlo = float(q[2]), float(q[3])
-                if not (math.isfinite(qla) and math.isfinite(qlo)):
-                    continue          # cycles with missing GPS fix -> skip (NaN breaks JSON.parse)
                 traj.append({'cycle': int(float(q[0])), 'lon': round(qlo, 3),
                              'lat': round(qla, 3), 'time': q[1]})
-            traj = traj[-14:]
+            traj = traj[-24:]         # up to 24 surfacings (~8 months of drift)
             hasBGC = isBGC and any(('chl' in row or 'oxy' in row) for row in prof)
             return {'kind': 'argo', 'wmo': pid, 'cycle': int(float(cyc)), 'time': t,
                     'lon': round(lo, 3), 'lat': round(la, 3),
