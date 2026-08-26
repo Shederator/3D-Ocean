@@ -21,7 +21,7 @@
 | Variables | Temperature, Salinity, Current Speed, Chlorophyll-a, Dissolved O₂ |
 | Render modes | Depth slice · Volume · Isosurface · Vertical section |
 | Depth navigator | 40 stretched z-levels, 2 m – 5 500 m, zone labels (epipelagic → abyssal) |
-| Time | 73 pentads (full annual cycle, monsoon-aware climatology), animated playback, speed control, season bands |
+| Time | 73 pentads (full annual cycle, monsoon-aware climatology), animated playback, speed control, monsoon-regime band |
 | Currents | Three toggleable layers sharing one cyan→aqua→cream speed ramp: pencil-stroke flow particles (tapered ribbons, thick head → pointed tail, magnitude-responsive density/length/width), RK2 streamlines with animated direction pulses, and flat 2D dart vector glyphs with a dark underlay for legibility |
 | Observations | Argo floats, gliders, moorings — clickable, with T/S profile charts, drift-trajectory / mission-track mini-map on real bathymetry, real-unit Chl-a & O₂ profiles, obs-vs-model comparison, and CSV / JSON / PNG export |
 | **Point analysis** (`P`) | Click-to-probe any ocean cell: full-column profile, annual cycle chart, MLD / thermocline depth / TCHP stat strip, all-variables table, 2 CSV exports + chart PNG |
@@ -69,10 +69,34 @@ All responses carry `schema: "varuna.*.v1"` + `provenance` metadata.
 6. Click any **Argo float / glider / mooring** for its profile chart and model comparison.
 7. Orbit / zoom freely — the diorama block shows the bathymetric cross-section on its walls.
 
+## Bottom Dock (time & colour controls)
+The dock is built on a **fixed-geometry contract**: every group is either a
+fixed width or the single flexible cell, and no group contains text whose
+length varies with the data. That is what keeps the timeline from reflowing as
+the year plays.
+
+| Group | Width | Contents |
+|---|---|---|
+| Transport | fixed | ⏮ · play · ⏭ · pentad date chip (fixed `16ch`, e.g. `17–21 Mar 2026`) |
+| Timeline | flexible | monsoon-regime hairline · 12-month strip with pentad needle · scrubber |
+| Speed | fixed | 0.5× / 1× / 2× / 4× · loop toggle |
+| Legend | 300 px | variable · unit · colour ramp · 5 ticks · palette button |
+
+- The **monsoon regime** (NE / spring inter / SW / fall inter) is carried by a
+  2 px colour-coded band above the months and named in tooltips, instead of the
+  former row of text tabs.
+- Full pentad provenance (`season · pentad n/73 · day d`) lives in the date
+  chip's tooltip, so it stays available without occupying layout width.
+- All dock controls share one **26 px baseline** and the `--dock-row` /
+  `--dock-cap` / `--dock-pad` tokens, so the timeline and legend align optically.
+
 ## Development
 ```bash
 npm run build                       # vite build → dist/
 pm2 start ecosystem.config.cjs      # wrangler pages dev dist on :3000
+node tools/dock_qa.mjs http://localhost:3000 /tmp/dockqa
+#   ^ headless dock regression: sweeps all 73 pentads at 3 viewports and fails
+#     if any dock cell changes width, then captures dock/palette screenshots
 ```
 
 ## Deployment

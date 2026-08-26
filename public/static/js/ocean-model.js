@@ -50,11 +50,11 @@ export const MONTH_SPANS = (() => {
 
 /** Monsoon seasons of the north Indian Ocean, as month groups (Jan → Dec) */
 export const SEASONS = [
-  { id: 'ne-a',  label: 'NE Monsoon',   short: 'NE',   m0: 0,  m1: 1 },
-  { id: 'spring',label: 'Spring Inter', short: 'SPR',  m0: 2,  m1: 4 },
-  { id: 'sw',    label: 'SW Monsoon',   short: 'SW',   m0: 5,  m1: 8 },
-  { id: 'fall',  label: 'Fall Inter',   short: 'FALL', m0: 9,  m1: 10 },
-  { id: 'ne-b',  label: 'NE Monsoon',   short: 'NE',   m0: 11, m1: 11 }
+  { id: 'ne-a',  label: 'NE Monsoon',           short: 'NE',   regime: 'ne',     m0: 0,  m1: 1 },
+  { id: 'spring',label: 'Spring inter-monsoon', short: 'SPR',  regime: 'spring', m0: 2,  m1: 4 },
+  { id: 'sw',    label: 'SW Monsoon',           short: 'SW',   regime: 'sw',     m0: 5,  m1: 8 },
+  { id: 'fall',  label: 'Fall inter-monsoon',   short: 'FALL', regime: 'fall',   m0: 9,  m1: 10 },
+  { id: 'ne-b',  label: 'NE Monsoon',           short: 'NE',   regime: 'ne',     m0: 11, m1: 11 }
 ];
 const SEASON_NAMES = [
   'NE Monsoon', 'NE Monsoon', 'Spring Inter-monsoon', 'Spring Inter-monsoon',
