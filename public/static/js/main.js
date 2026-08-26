@@ -3,7 +3,7 @@
 // ============================================================================
 import * as THREE from 'three';
 import {
-  VARIABLES, VAR_INDEX, TIME, tNorm, fieldSampleJS, toGeo, ANOM_PALETTE
+  VARIABLES, VAR_INDEX, TIME, tNorm, fieldSampleJS, toGeo, ANOM_PALETTE, loadRealData
 } from './ocean-model.js';
 import { Bathy } from './bathy.js';
 import { buildFleet, Fleet } from './instruments.js';
@@ -275,11 +275,14 @@ function restoreFromHash() {
 // ------------------------------------------------------------------ boot
 async function boot() {
   try {
-    bootStatus('Loading real bathymetry (ETOPO grid)…', 12);
+    bootStatus('Loading real bathymetry (ETOPO grid)…', 8);
     await Bathy.load();
 
-    bootStatus('Deploying observation fleet…', 30);
-    buildFleet();
+    bootStatus('Loading real ocean climatology (WOA23 · GODAS · MODIS)…', 18);
+    await loadRealData();
+
+    bootStatus('Loading real observation fleet (Argo GDAC · Glider DAC · RAMA)…', 30);
+    await buildFleet();
 
     bootStatus('Building 3D scene — terrain & water…', 45);
     const canvas = document.getElementById('gl');

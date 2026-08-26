@@ -835,7 +835,7 @@ export function renderInspector(UI, inst) {
           { depth: stats.mld, label: 'MLD', color: 'rgba(127,168,204,0.85)' },
           { depth: stats.tcd, label: 'thermocline', color: 'rgba(212,188,92,0.85)' }] });
       drawProfile(document.getElementById('ch-sal'),
-        [{ data: inst.profile.map(r => [r.S, r.d]), color: '#6fb894', width: 2.2, dots: true }],
+        [{ data: inst.profile.filter(r => r.S != null).map(r => [r.S, r.d]), color: '#6fb894', width: 2.2, dots: true }],
         { xlabel: 'PSU', dmax: inst.maxDepth });
       if (inst.hasBGC) {
         const bgc = inst.profile.filter(r => r.chl !== undefined);
@@ -852,7 +852,7 @@ export function renderInspector(UI, inst) {
       if (el('insp-exp-csv')) el('insp-exp-csv').onclick = () => {
         const hasBGC = inst.hasBGC;
         const header = ['depth_m', 'temp_degC', 'sal_psu', 'sigma_theta', ...(hasBGC ? ['chl_mgm3', 'oxy_umolkg'] : [])];
-        const rows = inst.profile.map(r => [r.d, r.T, r.S, r.sigma, ...(hasBGC ? [r.chl ?? '', r.oxy ?? ''] : [])]);
+        const rows = inst.profile.map(r => [r.d, r.T, r.S ?? '', r.sigma ?? '', ...(hasBGC ? [r.chl ?? '', r.oxy ?? ''] : [])]);
         downloadCSV(`varuna_${inst.kind}_${inst.id}_profile.csv`, header, rows, [
           `VARUNA platform profile export`, `platform: ${inst.name || inst.label} (${inst.kind})`,
           `id: ${inst.kind === 'argo' ? 'WMO ' + inst.wmo : inst.id}`,
@@ -875,16 +875,16 @@ export function renderInspector(UI, inst) {
     });
   } else if (tab === 'compare') {
     const rowsT = inst.profile.map(r => ({ d: r.d, misfit: r.T - tempF(inst.lon, inst.lat, r.d, tn) }));
-    const rowsS = inst.profile.map(r => ({ d: r.d, misfit: r.S - salF(inst.lon, inst.lat, r.d, tn) }));
+    const rowsS = inst.profile.filter(r => r.S != null).map(r => ({ d: r.d, misfit: r.S - salF(inst.lon, inst.lat, r.d, tn) }));
     const rmseT = Math.sqrt(rowsT.reduce((s, r) => s + r.misfit ** 2, 0) / rowsT.length);
-    const rmseS = Math.sqrt(rowsS.reduce((s, r) => s + r.misfit ** 2, 0) / rowsS.length);
+    const rmseS = rowsS.length ? Math.sqrt(rowsS.reduce((s, r) => s + r.misfit ** 2, 0) / rowsS.length) : NaN;
     const bias = rowsT.reduce((s, r) => s + r.misfit, 0) / rowsT.length;
     body.innerHTML = `
       <div class="note-box"><i class="fa-solid fa-code-compare"></i><b>Observation-minus-model (O−B)</b> diagnostics against the co-located GODAS-IO column for the current pentad — the innovation feedback a forecaster checks before trusting the field.</div>
       <div class="stat-strip">
         <div class="stat-cell"><div class="sv">${rmseT.toFixed(2)}<small>°C</small></div><div class="sk">T RMSE</div></div>
         <div class="stat-cell"><div class="sv">${bias >= 0 ? '+' : ''}${bias.toFixed(2)}<small>°C</small></div><div class="sk">T bias</div></div>
-        <div class="stat-cell"><div class="sv">${rmseS.toFixed(3)}</div><div class="sk">S RMSE</div></div>
+        <div class="stat-cell"><div class="sv">${isFinite(rmseS) ? rmseS.toFixed(3) : '—'}</div><div class="sk">S RMSE</div></div>
       </div>
       <div class="chart-block">
         <div class="chart-title">Temperature — obs vs model
@@ -904,7 +904,8 @@ export function renderInspector(UI, inst) {
     `;
     requestAnimationFrame(() => {
       const modelT = inst.profile.map(r => [tempF(inst.lon, inst.lat, r.d, tn), r.d]);
-      const modelS = inst.profile.map(r => [salF(inst.lon, inst.lat, r.d, tn), r.d]);
+      const obsS = inst.profile.filter(r => r.S != null);
+      const modelS = obsS.map(r => [salF(inst.lon, inst.lat, r.d, tn), r.d]);
       drawProfile(document.getElementById('ch-cmp-t'),
         [{ data: modelT, color: '#7fa8cc', width: 2, dash: [5, 4] },
          { data: inst.profile.map(r => [r.T, r.d]), color: '#d98a6a', width: 2.2 }],
@@ -912,38 +913,42 @@ export function renderInspector(UI, inst) {
       drawMisfit(document.getElementById('ch-mis-t'), rowsT, { unit: '°C', minScale: 0.3 });
       drawProfile(document.getElementById('ch-cmp-s'),
         [{ data: modelS, color: '#7fa8cc', width: 2, dash: [5, 4] },
-         { data: inst.profile.map(r => [r.S, r.d]), color: '#6fb894', width: 2.2 }],
+         { data: obsS.map(r => [r.S, r.d]), color: '#6fb894', width: 2.2 }],
         { xlabel: 'PSU', dmax: inst.maxDepth });
     });
   } else if (tab === 'ts') {
+    const tsRows = inst.profile.filter(r => r.S != null && r.sigma != null);
     body.innerHTML = `
       <div class="note-box"><i class="fa-solid fa-diagram-project"></i><b>Θ–S diagram</b> with σθ isopycnals. Water-mass fingerprint of this profile — Arabian Sea High-Salinity Water appears as the salinity maximum near σθ ≈ 24–25.</div>
       <div class="chart-block"><canvas class="chart-canvas" id="ch-ts" style="height:260px"></canvas></div>
       <div class="insp-kv">
-        <div class="kv"><div class="k">σθ surface</div><div class="v">${inst.profile[0].sigma.toFixed(2)} <small>kg m⁻³</small></div></div>
-        <div class="kv"><div class="k">σθ at depth</div><div class="v">${inst.profile[inst.profile.length - 1].sigma.toFixed(2)} <small>kg m⁻³</small></div></div>
+        <div class="kv"><div class="k">σθ surface</div><div class="v">${tsRows.length ? tsRows[0].sigma.toFixed(2) : '—'} <small>kg m⁻³</small></div></div>
+        <div class="kv"><div class="k">σθ at depth</div><div class="v">${tsRows.length ? tsRows[tsRows.length - 1].sigma.toFixed(2) : '—'} <small>kg m⁻³</small></div></div>
       </div>`;
-    requestAnimationFrame(() => drawTS(document.getElementById('ch-ts'), inst.profile, { height: 260 }));
+    requestAnimationFrame(() => drawTS(document.getElementById('ch-ts'), tsRows, { height: 260 }));
   } else {
     const rows = inst.kind === 'argo' ? [
-      ['Platform type', 'APEX-11 profiling float'], ['WMO ID', inst.wmo], ['Programme', inst.program],
-      ['DAC', 'INCOIS, Hyderabad'], ['Cycle number', inst.cycle], ['Park depth', '1000 dbar'],
+      ['Platform type', 'Argo profiling float'], ['WMO ID', inst.wmo], ['Programme', inst.program],
+      ['GDAC source', 'Argo GDAC · Ifremer ERDDAP'], ['Cycle number', inst.cycle], ['Park depth', '1000 dbar'],
       ['Profile depth', inst.maxDepth + ' dbar'], ['Cycle period', '10 days'],
-      ['Sensors', inst.hasBGC ? 'CTD (SBE-41CP) + Chl-a fluor., O₂ optode' : 'CTD (SBE-41CP)'],
-      ['Battery', inst.battery + ' V'], ['Data mode', inst.dataMode], ['QC status', inst.qc],
+      ['Sensors', inst.hasBGC ? 'CTD + Chl-a fluor., O₂ optode (BGC synthetic profile)' : 'CTD'],
+      ['Data mode', inst.dataMode], ['QC status', inst.qc],
       ['Telemetry', 'Iridium SBD'], ['Format', 'Argo NetCDF v3.1 (CF-1.8)'],
-      ['GDAC sync', 'ftp.ifremer.fr · usgodae.org']
+      ['Fetched from', inst.source || 'erddap.ifremer.fr/erddap · ArgoFloats']
     ] : inst.kind === 'glider' ? [
-      ['Platform type', 'Seaglider SG-series'], ['Mission', inst.program], ['Pilot', inst.pilot],
-      ['Dive number', inst.dive], ['Max dive depth', inst.maxDepth + ' m'],
-      ['Horizontal speed', inst.speed + ' m s⁻¹'], ['Sensors', 'CTD, Chl-a fluorometer, O₂ optode'],
-      ['Battery', inst.battery + ' %'], ['Data mode', inst.dataMode], ['QC status', inst.qc],
-      ['Telemetry', 'Iridium RUDICS'], ['Format', 'EGO NetCDF (CF-1.8)']
+      ['Platform type', 'Slocum G2 glider (ru29)'], ['Mission', inst.name || inst.id],
+      ['Operator', 'Rutgers University · IOOS Glider DAC'],
+      ['Surfacings in track', inst.dive], ['Max profile depth', inst.maxDepth + ' m'],
+      ['Sensors', 'CTD (pumped)'], ['Data mode', inst.dataMode], ['QC status', inst.qc],
+      ['Telemetry', 'Iridium RUDICS'], ['Format', 'IOOS Glider DAC NetCDF (CF-1.8)'],
+      ['Fetched from', inst.source || 'gliders.ioos.us/erddap']
     ] : [
       ['Platform type', 'RAMA surface mooring (ATLAS/T-Flex)'], ['Array', inst.program],
-      ['Nominal position', fmtLL(inst.lon, inst.lat)], ['Subsurface sensors', 'T/C at 12 depths to 500 m'],
+      ['WMO ID', inst.id.replace('RAMA-', '')],
+      ['Nominal position', fmtLL(inst.lon, inst.lat)], ['Subsurface sensors', 'T/C at fixed depths to ' + inst.maxDepth + ' m'],
       ['Met sensors', 'Wind, AT, RH, SWR, rain'], ['Telemetry', 'GTS hourly'],
-      ['Data mode', inst.dataMode], ['QC status', inst.qc], ['Format', 'OceanSITES NetCDF']
+      ['Data mode', inst.dataMode], ['QC status', inst.qc], ['Format', 'OceanSITES NetCDF'],
+      ['Fetched from', inst.source || 'osmc.noaa.gov/erddap · OSMCV4_DUO_PROFILES']
     ];
     body.innerHTML = `
       <table class="meta-table">${rows.map(r => `<tr><td>${r[0]}</td><td>${r[1]}</td></tr>`).join('')}</table>
@@ -1061,8 +1066,8 @@ function showHelp() {
     <p><span class="kbd">drag</span> orbit · <span class="kbd">right-drag</span> pan · <span class="kbd">scroll</span> zoom · <span class="kbd">click</span> a platform to inspect<br/>
     <span class="kbd">Space</span> play/pause · <span class="kbd">←</span><span class="kbd">→</span> pentad · <span class="kbd">[</span><span class="kbd">]</span> depth · <span class="kbd">1–5</span> variables · <span class="kbd">A</span> anomaly · <span class="kbd">/</span> search · <span class="kbd">G</span> tour</p>
     <h4>Technology</h4>
-    <p>Three.js WebGL2 volumetrics &amp; GPU field shaders · real ETOPO bathymetry grid · marching-cubes isosurfaces · CPU particle advection for currents · zero client-side install. Swapping in real NetCDF/OPeNDAP endpoints changes no UI code.</p>
-    <h4>Prototype notice</h4>
-    <p>All ocean fields and observations are physically-structured simulations for demonstration. Bathymetry and coastline are real (ETOPO1-derived).</p>
+    <p>Three.js WebGL2 volumetrics &amp; GPU field shaders · real ETOPO bathymetry grid · marching-cubes isosurfaces · CPU particle advection for currents · zero client-side install.</p>
+    <h4>Data provenance — all real</h4>
+    <p><b>T / S / O₂</b>: World Ocean Atlas 2023 monthly climatology (NOAA NCEI). <b>Currents</b>: NCEP GODAS reanalysis 2019–2024 monthly climatology. <b>Chlorophyll</b>: MODIS-Aqua satellite monthly climatology, projected in depth with Uitz et al. (2006). <b>Observations</b>: live Argo GDAC profiles (Ifremer ERDDAP), a real IOOS glider mission, and real RAMA moorings via the GTS (OSMC ERDDAP). <b>Cyclones</b>: real IBTrACS v04r01 best tracks. <b>Bathymetry</b>: real ETOPO grid.</p>
   `);
 }

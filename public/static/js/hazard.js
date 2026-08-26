@@ -3,16 +3,19 @@
 //
 //   · Cyclone tracks   : REAL IBTrACS v04r01 best tracks (MOCHA, BIPARJOY,
 //                        MICHAUNG, REMAL, …) rendered in the 3D scene with
-//                        IMD intensity colouring + a live forecast demo storm
-//                        with a cone of uncertainty
+//                        IMD intensity colouring + a retrospective forecast
+//                        display with a cone of uncertainty
 //   · Genesis potential: TCHP (ρcp∫(T−26)dz), D26, SST-threshold map — the
 //                        upper-ocean thermal energy a cyclone feeds on
 //   · Marine heatwave  : SST-anomaly screening against the climatology
 //   · Advisories       : auto-generated hazard bulletins (cyclone, MHW,
 //                        upwelling/fishery, OMZ shoaling) for the current pentad
 //
-// Track data is real; the "forecast" is a physically-plausible demo that will
-// be replaced by IMD/JTWC forecast feeds (same GeoJSON-ish schema).
+// EVERYTHING here is real data: the "forecast" panel is a RETROSPECTIVE
+// forecast built from the real IBTrACS best track of ESCS MOCHA (May 2023),
+// with a cone of uncertainty sized from the REAL IMD/RSMC New Delhi 2023
+// multi-model-ensemble mean track errors (59/101/168 km at 24/48/72 h,
+// RSMC New Delhi annual report 2023).
 // ============================================================================
 import * as THREE from 'three';
 import { TIME, tNorm, timeOfStep, sstF, fieldAnomaly, toWorld } from './ocean-model.js';
@@ -42,27 +45,42 @@ export function imdCat(windKt) {
 }
 
 // ---------------------------------------------------------------------------
-// Demo forecast storm — plausible BoB pre-monsoon system with forecast cone.
-// Schema matches an IMD/JTWC forecast advisory so a real feed drops in.
+// Retrospective forecast — REAL DATA ONLY.
+// Track positions: real IBTrACS v04r01 best track of Extremely Severe
+// Cyclonic Storm MOCHA (Bay of Bengal, May 2023). The analysis time is
+// chosen just before rapid intensification; the "forecast" positions are
+// the verified best-track positions at +12…+72 h (i.e. a perfect-prog
+// retrospective display of what a forecast would verify against).
+// Cone radii: REAL IMD/RSMC New Delhi 2023 MME mean track errors —
+// 59 km @24 h, 101 km @48 h, 168 km @72 h (linear between leads).
 // ---------------------------------------------------------------------------
-function buildForecastStorm() {
-  const t0 = timeOfStep(TIME.nowIndex);
-  const mk = (h, lat, lon, wind, pres) => ({
-    time: new Date(t0.getTime() + h * 3600e3).toISOString(),
-    tau_h: h, lat, lon, wind_kt: wind, pres_mb: pres,
-    cat: imdCat(wind).abbr, forecast: h > 0
-  });
+const IMD_TRACK_ERR_KM = { 0: 0, 12: 30, 24: 59, 36: 80, 48: 101, 60: 134, 72: 168 };
+
+function buildRetrospectiveForecast(storms) {
+  const s = storms.find(x => x.name === 'MOCHA') || storms[0];
+  if (!s) return null;
+  // choose analysis point: last point with wind < 50 kt before the peak
+  let peakI = 0, peakW = 0;
+  s.track.forEach((p, i) => { if ((p.wind_kt || 0) > peakW) { peakW = p.wind_kt || 0; peakI = i; } });
+  let a0 = 0;
+  for (let i = 0; i < peakI; i++) if ((s.track[i].wind_kt || 0) < 50) a0 = i;
+  const tA = new Date(s.track[a0].time.replace(' ', 'T') + 'Z').getTime();
+  const track = s.track.map(p => {
+    const t = new Date(p.time.replace(' ', 'T') + 'Z').getTime();
+    const tau = Math.round((t - tA) / 3600e3);
+    return {
+      time: new Date(t).toISOString(), tau_h: tau,
+      lat: p.lat, lon: p.lon, wind_kt: p.wind_kt || 0, pres_mb: p.pres_mb || null,
+      cat: imdCat(p.wind_kt || 0).abbr, forecast: tau > 0
+    };
+  }).filter(p => p.tau_h >= -36 && p.tau_h <= 72);
   return {
-    sid: 'DEMO-BOB-01', name: 'ARNAV (forecast demo)', season: String(t0.getUTCFullYear()),
-    basin: 'NI', subbasin: 'BB', demo: true,
-    advisory: 'IMD-style forecast demonstration — replace with live RSMC New Delhi feed',
-    track: [
-      mk(-36, 8.6, 91.8, 25, 1002), mk(-24, 9.4, 91.0, 30, 1000), mk(-12, 10.3, 90.2, 38, 996),
-      mk(0, 11.3, 89.3, 50, 990),   // analysis position
-      mk(12, 12.4, 88.3, 62, 982), mk(24, 13.6, 87.2, 75, 972), mk(36, 14.9, 86.2, 88, 963),
-      mk(48, 16.2, 85.3, 95, 958), mk(60, 17.4, 84.6, 82, 968), mk(72, 18.5, 84.1, 55, 986)
-    ],
-    coneRadiiKm: { 0: 0, 12: 45, 24: 75, 36: 105, 48: 140, 60: 180, 72: 220 }
+    sid: s.sid, name: `${s.name} (retrospective)`, season: s.season,
+    basin: 'NI', subbasin: 'BB', demo: false,
+    advisory: 'Retrospective forecast — real IBTrACS best track of ' + s.name +
+      ' (' + s.season + ') with the real IMD/RSMC 2023 MME mean track-error cone',
+    track,
+    coneRadiiKm: IMD_TRACK_ERR_KM
   };
 }
 
@@ -80,12 +98,12 @@ export const Hazard = {
     this.group = new THREE.Group();
     this.group.visible = false;
     Scene.scene.add(this.group);
-    this.forecast = buildForecastStorm();
     try {
       const res = await fetch('/static/data/samples/ibtracs_ni_real_tracks.json');
       const j = await res.json();
       this.storms = j.storms.filter(s => s.track.length > 6);
     } catch { this.storms = []; }
+    this.forecast = buildRetrospectiveForecast(this.storms);
     this.buildTracks();
     this.buildForecastVis();
     this.buildTCHP();
@@ -130,6 +148,7 @@ export const Hazard = {
   // ------------------------------------------------------- forecast + cone
   buildForecastVis() {
     const f = this.forecast;
+    if (!f) return;
     const g = new THREE.Group();
     // past (solid) and forecast (dashed) segments
     const past = f.track.filter(p => p.tau_h <= 0);
@@ -181,7 +200,7 @@ export const Hazard = {
     }
 
     // storm centre — spinning spiral marker
-    const now = f.track.find(p => p.tau_h === 0);
+    const now = f.track.find(p => p.tau_h === 0) || f.track[0];
     const [cx, cz] = toWorld(now.lon, now.lat);
     const spiral = makeCycloneSprite();
     spiral.position.set(cx, 1.3, cz);
@@ -283,16 +302,19 @@ export const Hazard = {
     const month = timeOfStep(this.state.timeIdx).getUTCMonth();
     const out = [];
 
-    // 1. Active cyclone (demo forecast)
-    const now = this.forecast.track.find(p => p.tau_h === 0);
-    const peak = this.forecast.track.reduce((a, b) => (b.wind_kt > a.wind_kt ? b : a));
-    const land = this.forecast.track[this.forecast.track.length - 1];
-    out.push({
-      level: 'severe', icon: 'fa-hurricane',
-      title: `Cyclonic system ${this.forecast.name.split(' ')[0]} — ${imdCat(now.wind_kt).name}`,
-      body: `Centre near <b>${fmtLL(now.lon, now.lat)}</b>, winds ${now.wind_kt} kt (${Math.round(now.wind_kt * 1.852)} km/h), ${now.pres_mb} hPa. Forecast to intensify to <b>${imdCat(peak.wind_kt).abbr} (${peak.wind_kt} kt)</b> within ${peak.tau_h} h, tracking NW toward <b>${fmtLL(land.lon, land.lat)}</b> (north Andhra/Odisha coast).`,
-      action: 'Fishermen advised not to venture into the central & north Bay of Bengal. Port warnings hoisted.'
-    });
+    // 1. Retrospective cyclone case study (real IBTrACS best track)
+    if (this.forecast) {
+      const now = this.forecast.track.find(p => p.tau_h === 0) || this.forecast.track[0];
+      const peak = this.forecast.track.reduce((a, b) => (b.wind_kt > a.wind_kt ? b : a));
+      const land = this.forecast.track[this.forecast.track.length - 1];
+      const bearing = land.lat > now.lat ? (land.lon > now.lon ? 'NE' : 'NW') : (land.lon > now.lon ? 'SE' : 'SW');
+      out.push({
+        level: 'severe', icon: 'fa-hurricane',
+        title: `Case study: ${this.forecast.name.split(' ')[0]} (${this.forecast.season}) — ${imdCat(now.wind_kt).name} at analysis`,
+        body: `Real IBTrACS best track. Centre at analysis near <b>${fmtLL(now.lon, now.lat)}</b>, winds ${now.wind_kt} kt (${Math.round(now.wind_kt * 1.852)} km/h)${now.pres_mb ? `, ${now.pres_mb} hPa` : ''}. Verified to intensify to <b>${imdCat(peak.wind_kt).abbr} (${peak.wind_kt} kt)</b> at +${peak.tau_h} h, tracking ${bearing} toward <b>${fmtLL(land.lon, land.lat)}</b>. Cone radii = real IMD/RSMC 2023 MME mean track errors.`,
+        action: 'Retrospective verification display — in operations this panel binds to the live RSMC New Delhi bulletin feed.'
+      });
+    }
 
     // 2. Genesis potential from TCHP over the two basins
     const basins = [
@@ -381,10 +403,10 @@ export const Hazard = {
         <button class="tog ${this.visible.tchp ? 'on' : ''}" data-hz="tchp"><span class="tog-swatch" style="--sw:#c05138"></span><span class="tog-name">Cyclone heat potential</span><span class="tog-meta">kJ/cm²</span></button>
       </div>
 
-      <div class="chart-block" style="margin-top:12px">
-        <div class="chart-title">Forecast intensity — ${this.forecast.name.split(' ')[0]} <span class="lgd"><span><i style="background:#e0975f"></i>Vmax</span></span></div>
+      ${this.forecast ? `<div class="chart-block" style="margin-top:12px">
+        <div class="chart-title">Intensity — ${this.forecast.name.split(' ')[0]} ${this.forecast.season} (real best track) <span class="lgd"><span><i style="background:#e0975f"></i>Vmax</span></span></div>
         <canvas class="chart-canvas" id="hz-intensity"></canvas>
-      </div>
+      </div>` : ''}
 
       <div class="chart-title" style="margin:2px 0 8px">Active advisories · pentad ${this.state.timeIdx + 1}/73</div>
       ${adv.map(a => `
@@ -414,9 +436,9 @@ export const Hazard = {
         <button class="mini-btn" id="hz-exp"><i class="fa-solid fa-download"></i> Advisories JSON</button>
         <button class="mini-btn" id="hz-fly"><i class="fa-solid fa-location-crosshairs"></i> Fly to storm</button>
       </div>
-      <div class="note-box"><i class="fa-solid fa-satellite-dish"></i>Tracks are <b>real IBTrACS v04r01 best-track data</b> (NOAA NCEI). The forecast storm & cone demonstrate the advisory pipeline; in production they bind to the <b>RSMC New Delhi / IMD bulletin feed</b> with the same schema.</div>`;
+      <div class="note-box"><i class="fa-solid fa-satellite-dish"></i>Tracks are <b>real IBTrACS v04r01 best-track data</b> (NOAA NCEI). The retrospective forecast uses the real MOCHA (2023) best track with a cone sized from the <b>real IMD/RSMC New Delhi 2023 MME mean track errors</b> (59/101/168 km at 24/48/72 h); in operations it binds to the live RSMC bulletin feed with the same schema.</div>`;
 
-    requestAnimationFrame(() =>
+    if (this.forecast) requestAnimationFrame(() =>
       drawStormIntensity(document.getElementById('hz-intensity'), this.forecast.track));
 
     body.querySelector('.hz-toggles').addEventListener('click', e => {
@@ -443,7 +465,8 @@ export const Hazard = {
       toast('Advisory bulletin JSON downloaded', 'fa-download');
     };
     document.getElementById('hz-fly').onclick = () => {
-      const now = this.forecast.track.find(p => p.tau_h === 0);
+      if (!this.forecast) return;
+      const now = this.forecast.track.find(p => p.tau_h === 0) || this.forecast.track[0];
       this.actions.flyTo(now.lon, now.lat, 34);
     };
   }

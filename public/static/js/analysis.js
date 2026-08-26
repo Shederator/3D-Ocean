@@ -354,7 +354,7 @@ export const Analysis = {
       }
       downloadCSV(`varuna_point_${lat.toFixed(2)}N_${lon.toFixed(2)}E.csv`,
         ['depth_m', 'temp_degC', 'sal_psu', 'speed_ms', 'chl_mgm3', 'oxy_umolkg'], rows,
-        [`VARUNA point extraction`, `position: ${fmtLL(lon, lat)}`, `pentad: ${state.timeIdx + 1}/73 (${timeOfStep(state.timeIdx).toISOString().slice(0, 10)})`, `source: INCOIS-GODAS emulation (prototype)`]);
+        [`VARUNA point extraction`, `position: ${fmtLL(lon, lat)}`, `pentad: ${state.timeIdx + 1}/73 (${timeOfStep(state.timeIdx).toISOString().slice(0, 10)})`, `source: WOA23 / GODAS / MODIS-Uitz real climatology atlases`]);
       toast('Profile CSV downloaded', 'fa-download');
     };
     document.getElementById('ana-exp-series').onclick = () => {
