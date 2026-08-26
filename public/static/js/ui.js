@@ -193,19 +193,14 @@ export function buildUI(state, actions) {
 
   <footer id="dock">
     <div id="dock-transport">
-      <div id="transport-btns">
-        <button class="tp-btn" id="tl-start" title="Jump to 1 January"><i class="fa-solid fa-backward-step"></i></button>
-        <button id="tl-play" title="Play the annual cycle (Space)"><i class="fa-solid fa-play" id="tl-play-ic"></i></button>
-        <button class="tp-btn" id="tl-end" title="Jump to 31 December"><i class="fa-solid fa-forward-step"></i></button>
-      </div>
-      <div id="transport-readout">
-        <div id="tl-date">—</div>
-        <div id="tl-season">—</div>
-      </div>
+      <button class="tp-btn" id="tl-start" title="Jump to 1 January"><i class="fa-solid fa-backward-step"></i></button>
+      <button id="tl-play" title="Play the annual cycle (Space)"><i class="fa-solid fa-play" id="tl-play-ic"></i></button>
+      <button class="tp-btn" id="tl-end" title="Jump to 31 December"><i class="fa-solid fa-forward-step"></i></button>
+      <div id="tl-date" title="Pentad shown in the scene">—</div>
     </div>
 
     <div id="dock-timeline">
-      <div id="tl-seasons"></div>
+      <div id="tl-band" aria-hidden="true"></div>
       <div id="tl-months"></div>
       <div id="tl-scrub" role="slider" aria-label="Time of year" tabindex="0">
         <div id="tl-scrub-track"></div>
@@ -221,13 +216,13 @@ export function buildUI(state, actions) {
         <button data-sp="2">2×</button>
         <button data-sp="4">4×</button>
       </div>
-      <button class="pill-toggle mini" id="loop-toggle" title="Loop the year continuously"><i class="fa-solid fa-repeat"></i> Loop</button>
+      <button class="tp-btn" id="loop-toggle" title="Loop the annual cycle" aria-label="Loop the annual cycle"><i class="fa-solid fa-repeat"></i></button>
     </div>
 
     <div id="dock-legend">
       <div id="lg-head">
         <span id="lg-title">Temperature <em>· °C</em></span>
-        <button id="lg-edit" title="Edit colour scale"><i class="fa-solid fa-sliders"></i></button>
+        <button id="lg-edit" title="Colour scale &amp; palette" aria-label="Colour scale and palette"><i class="fa-solid fa-sliders"></i></button>
       </div>
       <canvas id="cb-canvas" width="512" height="24"></canvas>
       <div id="cb-ticks"></div>
@@ -465,30 +460,30 @@ export function buildUI(state, actions) {
   $('cb-auto').onclick = () => actions.autoRange();
 
   // ======================================================= TIMELINE (year)
-  // Season band ------------------------------------------------------------
-  const seasonBand = $('tl-seasons');
+  // Monsoon band — a silent hairline that colour-codes the season regimes.
+  // No labels: the regime is named once, in the tooltip and the month title.
+  const seasonBand = $('tl-band');
   for (const s of SEASONS) {
     const span = MONTH_SPANS.filter(m => m.m >= s.m0 && m.m <= s.m1);
     const n = span.reduce((a, m) => a + m.n, 0);
     const el = document.createElement('div');
-    el.className = 'tl-season';
+    el.className = `tl-bandseg regime-${s.regime}`;
     el.dataset.season = s.id;
     el.style.flexGrow = n;
-    el.innerHTML = `<span class="tls-label">${s.label}</span>`;
     el.title = `${s.label} — ${MONTHS_FULL[s.m0]}${s.m1 !== s.m0 ? ' to ' + MONTHS_FULL[s.m1] : ''}`;
-    el.onclick = () => actions.setTimeIndex(span[0].i0);
     seasonBand.appendChild(el);
   }
 
   // Month strip ------------------------------------------------------------
   const monthStrip = $('tl-months');
   for (const m of MONTH_SPANS) {
+    const s = SEASONS.find(s => m.m >= s.m0 && m.m <= s.m1);
     const el = document.createElement('button');
     el.className = 'tl-month';
     el.dataset.month = m.m;
     el.style.flexGrow = m.n;
     el.innerHTML = `<span class="tlm-label">${MONTHS[m.m].toUpperCase()}</span><span class="tlm-mark"></span>`;
-    el.title = `${MONTHS_FULL[m.m]} — pentads ${m.i0 + 1}–${m.i1 + 1}`;
+    el.title = `${MONTHS_FULL[m.m]} · ${s ? s.label : ''} — pentads ${m.i0 + 1}–${m.i1 + 1}`;
     el.onclick = () => actions.setTimeIndex(m.i0);
     monthStrip.appendChild(el);
   }
@@ -522,7 +517,7 @@ export function buildUI(state, actions) {
     actions.setSpeed(+b.dataset.sp);
   });
   $('loop-toggle').onclick = () => actions.toggleLoop();
-  $('loop-toggle').classList.toggle('on', state.loop);
+  $('loop-toggle').classList.toggle('active', state.loop);
 
   // ------------------------------------------------------- search
   const sb = $('search-box'), sr = $('search-results');
@@ -730,10 +725,16 @@ export function refreshTimeUI(UI) {
   const { state } = UI;
   const i = state.timeIdx;
   const d0 = timeOfStep(i), d1 = endOfStep(i);
-  UI.$('tl-date').innerHTML =
-    `${fmtDate(d0)} <span class="td-dash">–</span> ${fmtDate(d1)} <span class="td-year">${d0.getUTCFullYear()}</span>`;
-  UI.$('tl-season').innerHTML =
-    `${seasonOfStep(i)} <span class="ts-sep">·</span> pentad ${i + 1}/${TIME.steps} <span class="ts-sep">·</span> day ${dayOfYear(i)}`;
+  // Compact, fixed-width readout: "17–21 Mar 2026". Same month is collapsed to
+  // one name so the element never changes width as the year advances — the old
+  // multi-line readout resized the whole dock month to month.
+  const sameMonth = d0.getUTCMonth() === d1.getUTCMonth();
+  const range = sameMonth
+    ? `${pad2(d0.getUTCDate())}<span class="td-dash">–</span>${pad2(d1.getUTCDate())} ${MONTHS[d1.getUTCMonth()]}`
+    : `${fmtDate(d0)}<span class="td-dash">–</span>${fmtDate(d1)}`;
+  const tl = UI.$('tl-date');
+  tl.innerHTML = `${range} <span class="td-year">${d0.getUTCFullYear()}</span>`;
+  tl.title = `${seasonOfStep(i)} · pentad ${i + 1}/${TIME.steps} · day ${dayOfYear(i)} of the climatological year`;
 
   const f = i / (TIME.steps - 1);
   UI.$('tl-scrub-fill').style.width = `${f * 100}%`;
@@ -751,12 +752,12 @@ export function refreshTimeUI(UI) {
       el.querySelector('.tlm-mark').style.left = `${(g + 0.5 / span.n) * 100}%`;
     }
   });
-  document.querySelectorAll('.tl-season').forEach(el => el.classList.toggle('active', el.dataset.season === season?.id));
+  document.querySelectorAll('.tl-bandseg').forEach(el => el.classList.toggle('active', el.dataset.season === season?.id));
   document.querySelectorAll('#speed-seg button').forEach(b => b.classList.toggle('active', +b.dataset.sp === state.playSpeed));
 
   UI.$('tl-play-ic').className = state.playing ? 'fa-solid fa-pause' : 'fa-solid fa-play';
   UI.$('tl-play').classList.toggle('playing', state.playing);
-  UI.$('loop-toggle').classList.toggle('on', state.loop);
+  UI.$('loop-toggle').classList.toggle('active', state.loop);
 }
 
 // ============================================================ inspector

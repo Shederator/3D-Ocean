@@ -317,6 +317,10 @@ async function boot() {
 
     setupPicking(canvas);
 
+    // Debug/QA handle — lets the headless visual-regression harness in
+    // tools/dock_qa.mjs drive the timeline without synthesising input events.
+    window.VARUNA = { state, actions, UI };
+
     bootStatus('Ready.', 100);
     setTimeout(() => {
       document.getElementById('boot-screen').classList.add('hidden');

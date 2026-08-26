@@ -64,6 +64,9 @@
   --tb-h2: 48px;                                     /* controls tier   */
   --tb-h:  calc(var(--tb-h1) + var(--tb-h2));        /* = 82px          */
   --dock-h: 72px;                                    /* slim transport dock */
+  --dock-row: 20px;                                  /* month cell / control row */
+  --dock-cap: 12px;                                  /* micro-caption row (scrub, legend head) */
+  --dock-pad: 16px;                                  /* horizontal padding per dock group */
   --rail-w: 272px;
   --gutter: 12px;
 
@@ -476,32 +479,45 @@ kbd, .kbd {
 
 /* ========================================================================
    BOTTOM DOCK — transport · annual timeline · speed · legend
+   ------------------------------------------------------------------------
+   Layout contract: every cell is either FIXED-WIDTH or flexible, and no cell
+   contains text whose length changes with the data. That is what keeps the
+   dock geometry rock-steady as the year plays — the timeline never reflows.
+   Vertical rhythm is shared: --dock-row is the height of a control row and
+   --dock-cap the height of a micro-caption, in both the timeline and legend.
    ===================================================================== */
 #dock {
   position: absolute; left: 0; right: 0; bottom: 0; z-index: 35;
   height: var(--dock-h);
   display: flex; align-items: stretch;
-  background: linear-gradient(180deg, rgba(11,14,20,.93) 0%, rgba(11,14,20,.98) 100%);
+  background: linear-gradient(180deg, rgba(11,14,20,.93) 0%, rgba(11,14,20,.985) 100%);
   backdrop-filter: blur(20px) saturate(120%);
   -webkit-backdrop-filter: blur(20px) saturate(120%);
   border-top: 1px solid var(--line);
 }
-#dock > * + * { border-left: 1px solid var(--line-soft); }
+/* separators are inset from the dock edges so the rule reads as a hairline
+   between groups rather than a full-height border */
+#dock > * + * { position: relative; }
+#dock > * + *::before {
+  content: ''; position: absolute; left: 0; top: 14px; bottom: 14px;
+  width: 1px; background: var(--line-soft); pointer-events: none;
+}
 
 /* ---- transport ---- */
 #dock-transport {
-  display: flex; align-items: center; gap: 11px;
-  padding: 0 14px; flex: none;
+  display: flex; align-items: center; gap: 4px;
+  padding: 0 var(--dock-pad); flex: none;
 }
-#transport-btns { display: flex; align-items: center; gap: 2px; }
 .tp-btn {
-  width: 22px; height: 22px; border-radius: var(--r-xs);
-  display: grid; place-items: center; font-size: 9px;
-  color: var(--text-3); transition: background .14s, color .14s;
+  width: 26px; height: 26px; border-radius: var(--r-xs);
+  display: grid; place-items: center; font-size: 10px;
+  color: var(--text-3);
+  transition: background .14s, color .14s;
 }
 .tp-btn:hover { background: var(--surface-2); color: var(--text); }
+.tp-btn.active { color: var(--accent-hi); background: var(--accent-wash); }
 #tl-play {
-  width: 30px; height: 30px; border-radius: 50%;
+  width: 32px; height: 32px; border-radius: 50%; margin: 0 3px;
   display: grid; place-items: center; font-size: 11px;
   color: var(--accent-hi);
   background: var(--accent-wash);
@@ -513,60 +529,58 @@ kbd, .kbd {
 #tl-play i { margin-left: 1px; }
 #tl-play.playing i { margin-left: 0; }
 
-#transport-readout { min-width: 164px; }
+/* the date readout is a chip of FIXED width — 16ch of tabular monospace fits
+   "17–21 Mar 2026" and every other pentad label without ever resizing */
 #tl-date {
+  margin-left: 8px; flex: none;
+  width: 16ch; text-align: center;
+  height: 26px; line-height: 24px;
+  padding: 0 2px; border-radius: var(--r-sm);
+  border: 1px solid var(--line);
+  background: var(--inset);
   font-family: var(--mono); font-variant-numeric: tabular-nums;
-  font-size: 12.5px; font-weight: 500; color: var(--text);
-  letter-spacing: -.01em; white-space: nowrap; line-height: 1.25;
+  font-size: 12px; font-weight: 500; color: var(--text);
+  letter-spacing: -.01em; white-space: nowrap;
+  cursor: default;
 }
 #tl-date .td-dash { color: var(--text-4); margin: 0 1px; }
-#tl-date .td-year { color: var(--text-3); font-size: 10.5px; margin-left: 3px; }
-#tl-season {
-  margin-top: 2px; font-size: 9px; color: var(--text-3);
-  text-transform: uppercase; letter-spacing: .085em; white-space: nowrap;
-  line-height: 1.25;
-}
-#tl-season .ts-sep { color: var(--text-4); margin: 0 4px; }
+#tl-date .td-year { color: var(--text-3); margin-left: 2px; }
 
 /* ---- annual timeline ---- */
 #dock-timeline {
   flex: 1; min-width: 0;
   display: flex; flex-direction: column; justify-content: center;
-  padding: 0 16px;
+  padding: 0 var(--dock-pad);
 }
 
-/* season band */
-#tl-seasons { display: flex; gap: 2px; margin-bottom: 4px; }
-.tl-season {
-  position: relative; min-width: 0; cursor: pointer;
-  padding-bottom: 3px;
-  border-bottom: 1px solid var(--line);
-  transition: border-color .18s;
+/* monsoon regime band — a 2px colour-coded hairline above the months.
+   Replaces the old text season tabs: same information, zero clutter. */
+#tl-band { display: flex; gap: 2px; height: 2px; margin-bottom: 5px; }
+.tl-bandseg {
+  min-width: 0; border-radius: 1px;
+  background: var(--rg, var(--line));
+  opacity: .34; transition: opacity .22s var(--ease);
 }
-.tl-season .tls-label {
-  display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  font-size: 8px; font-weight: 600; letter-spacing: .13em;
-  text-transform: uppercase; color: var(--text-4);
-  transition: color .18s; line-height: 1.3;
-}
-.tl-season:hover .tls-label { color: var(--text-3); }
-.tl-season.active { border-bottom-color: var(--accent-dim); }
-.tl-season.active .tls-label { color: var(--accent); }
+.tl-bandseg.active { opacity: 1; }
+.tl-bandseg.regime-ne     { --rg: #5b7fa8; }  /* NE monsoon — cool, dry  */
+.tl-bandseg.regime-spring { --rg: #6fb3a4; }  /* inter-monsoon — warming */
+.tl-bandseg.regime-sw     { --rg: #4f9e77; }  /* SW monsoon — wet        */
+.tl-bandseg.regime-fall   { --rg: #b39055; }  /* inter-monsoon — cooling */
 
 /* month strip */
 #tl-months { display: flex; gap: 2px; }
 .tl-month {
-  position: relative; min-width: 0; height: 19px;
+  position: relative; min-width: 0; height: var(--dock-row);
   border-radius: var(--r-xs);
   border: 1px solid transparent;
   background: var(--inset);
-  transition: all .16s var(--ease);
+  transition: background .16s var(--ease), border-color .16s var(--ease);
 }
 .tl-month .tlm-label {
   display: block; overflow: hidden;
-  font-family: var(--mono); font-size: 9px; font-weight: 500;
-  letter-spacing: .05em; color: var(--text-4);
-  transition: color .16s; line-height: 17px;
+  font-family: var(--mono); font-size: 9.5px; font-weight: 500;
+  letter-spacing: .06em; color: var(--text-4);
+  transition: color .16s; line-height: calc(var(--dock-row) - 2px);
 }
 .tl-month:hover { background: var(--surface-2); }
 .tl-month:hover .tlm-label { color: var(--text-2); }
@@ -576,17 +590,20 @@ kbd, .kbd {
   background: var(--surface-3); border-color: var(--line-strong);
 }
 .tl-month.active .tlm-label { color: var(--text); font-weight: 600; }
-/* pentad position needle inside the active month */
+/* pentad position needle inside the active month — anchored to the cell floor
+   so it reads as a position marker, not as a text caret struck through the
+   month label (which is how a full-height bar looked) */
 .tlm-mark { display: none; }
 .tl-month.active .tlm-mark {
-  display: block; position: absolute; top: 2px; bottom: 2px; width: 2px;
-  border-radius: 1px; background: var(--accent);
+  display: block; position: absolute; left: 0; bottom: 2px;
+  width: 3px; height: 3px;
+  border-radius: 1.5px; background: var(--accent);
   transform: translateX(-50%);
   transition: left .2s var(--ease);
 }
 
 /* scrubber */
-#tl-scrub { position: relative; height: 12px; margin-top: 2px; cursor: pointer; }
+#tl-scrub { position: relative; height: var(--dock-cap); margin-top: 3px; cursor: pointer; }
 #tl-scrub-track {
   position: absolute; left: 0; right: 0; top: 5px; height: 2px;
   border-radius: 1px; background: var(--line-strong);
@@ -602,6 +619,7 @@ kbd, .kbd {
   transform: translateX(-50%);
   transition: left .12s linear;
 }
+#tl-scrub:hover #tl-scrub-head { box-shadow: 0 0 0 1px rgba(0,0,0,.65), 0 0 0 4px var(--accent-wash); }
 .tl-scrub-tick {
   position: absolute; top: 3.5px; width: 1px; height: 5px;
   background: var(--line-strong); pointer-events: none;
@@ -610,33 +628,47 @@ kbd, .kbd {
 /* ---- speed ---- */
 #dock-speed {
   flex: none; display: flex; align-items: center;
-  gap: 8px; padding: 0 13px;
+  gap: 6px; padding: 0 var(--dock-pad);
 }
-#dock-speed .seg { margin-top: 0; width: 132px; }
-#loop-toggle { align-self: center; }
+/* the speed selector is pinned to the same 26px baseline as the transport
+   buttons, the date chip and the palette button — one control height, dock-wide */
+#dock-speed .seg { margin-top: 0; width: 128px; height: 26px; padding: 2px; }
+#dock-speed .seg button { padding: 0; line-height: 20px; }
 
 /* ---- legend ---- */
+/* wider than before, and the header row uses the same --dock-cap rhythm as the
+   timeline scrubber so the two groups optically align across the dock */
 #dock-legend {
-  position: relative; flex: none; width: 244px;
+  position: relative; flex: none; width: 300px;
   display: flex; flex-direction: column; justify-content: center;
-  padding: 0 14px;
+  padding: 0 var(--dock-pad);
 }
-#lg-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 5px; }
+#lg-head {
+  display: flex; align-items: center; gap: 8px;
+  height: var(--dock-cap); margin-bottom: 5px;
+}
 #lg-title {
   font-size: 9px; font-weight: 600; letter-spacing: .12em;
   text-transform: uppercase; color: var(--text-2);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 #lg-title em { font-family: var(--mono); font-size: 9px; color: var(--text-4); letter-spacing: 0; text-transform: none; }
+/* the palette button is a real 26px target, matching the transport buttons —
+   it used to be an 18px afterthought squeezed by the title */
 #lg-edit {
-  width: 18px; height: 18px; border-radius: var(--r-xs); flex: none;
-  display: grid; place-items: center; font-size: 9.5px; color: var(--text-4);
-  transition: background .14s, color .14s;
+  width: 26px; height: 26px; border-radius: var(--r-xs);
+  flex: none; margin-left: auto;
+  display: grid; place-items: center; font-size: 10.5px; color: var(--text-3);
+  border: 1px solid transparent;
+  transition: background .14s, color .14s, border-color .14s;
 }
-#lg-edit:hover { background: var(--surface-2); color: var(--text-2); }
-#lg-edit.active { background: var(--accent-wash); color: var(--accent-hi); }
+#lg-edit:hover { background: var(--surface-2); color: var(--text); }
+#lg-edit.active {
+  background: var(--accent-wash); color: var(--accent-hi);
+  border-color: var(--accent-line);
+}
 #cb-canvas {
-  width: 100%; height: 8px; display: block; border-radius: 2px;
+  width: 100%; height: 10px; display: block; border-radius: 2px;
   box-shadow: 0 0 0 1px var(--line-strong);
 }
 #cb-ticks {
@@ -647,12 +679,12 @@ kbd, .kbd {
 
 /* colour-scale editor pops UP out of the dock */
 #cb-editor {
-  position: absolute; bottom: calc(100% + 1px); right: 12px;
-  width: 274px; display: none;
+  position: absolute; bottom: calc(100% + 1px); right: 0;
+  width: 300px; display: none;
   background: var(--surface-1); border: 1px solid var(--line-strong);
-  border-radius: var(--r) var(--r) 0 0;
+  border-radius: var(--r) 0 0 0;
   box-shadow: var(--shadow-lg);
-  padding: 13px 14px 14px;
+  padding: 14px var(--dock-pad) 15px;
 }
 #cb-editor.open { display: block; }
 .cb-ed-title {
@@ -961,20 +993,18 @@ kbd, .kbd {
    RESPONSIVE — collapse chrome from the least essential inward
    ===================================================================== */
 @media (max-width: 1500px) {
-  #dock-legend { width: 218px; }
+  #dock-legend { width: 274px; }
   #inspector { width: 348px; }
 }
 @media (max-width: 1320px) {
-  .tl-season .tls-label { font-size: 7.5px; letter-spacing: .09em; }
-  #transport-readout { min-width: 150px; }
-  #tl-date { font-size: 12px; }
+  :root { --dock-pad: 13px; }
+  #dock-legend { width: 250px; }
   #grid-chip { display: none; }
 }
 @media (max-width: 1180px) {
   :root { --dock-h: 68px; --rail-w: 256px; }
-  #dock-speed .seg { width: 118px; }
-  #loop-toggle { display: none; }
-  #tl-season { font-size: 8.5px; }
+  #dock-speed .seg { width: 112px; }
+  #tl-date { font-size: 11px; width: 15ch; margin-left: 6px; }
   .brand-sub { display: none; }
 }
 @media (max-width: 1000px) {
