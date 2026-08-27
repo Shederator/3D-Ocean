@@ -906,70 +906,73 @@ export const Scene = {
 
   buildLabels() {
     const group = new THREE.Group();
-    // Each label carries a zoom band [near, far] in world units of
-    // camera-to-label distance. It is fully visible inside the band and
-    // fades out smoothly beyond it — so the screen never clutters:
+    // BASEMAP labels are deliberately NOT registered with the adaptive
+    // constant-screen-size engine (registerLabel / the pass in update()).
+    // That engine holds type at a fixed pixel size, which made the basin
+    // names dominate the map at most zoom levels. Basemap type instead uses
+    // the original plain law: sprites scaled in WORLD units, so the names
+    // scale WITH the map — big cartographic basin type from afar that shrinks
+    // naturally as you zoom in, exactly proportionate to the feature it names.
+    //
+    // Each label still carries a zoom band [near, far] in world units of
+    // camera-to-label distance: fully visible inside the band, smooth fade at
+    // both ends, so the screen never clutters:
     //   · far view  → only ocean basins & INDIA
     //   · mid view  → seas, islands, ridges appear; giant basin text fades
     //   · close view→ cities & local features; regional text gone
-    // refDist = the camera distance at which the label renders at its natural
-    // size. The adaptive pass in update() compensates around it, so apparent
-    // size stays near-constant instead of ballooning as you zoom in.
-    // prio: basemap type yields to hazard callouts (which register at 50+), and
-    // within the basemap the graticule yields to place names.
-    const setBand = (s, near, far, base = 1, ref = null, prio = 10) =>
-      this.registerLabel(s, near, far, base, ref, prio);
-
-    // Label colours are deliberately LIGHT with a dark halo (see makeTextSprite):
-    // the old mid-tone blues vanished over the warm end of the thermal ramp and
-    // over the pale top of algae/speed. Light-on-dark-halo survives every ramp.
-    const C_OCEAN = '#dce8f4';   // ocean basins & seas
-    const C_LAND  = '#f0e2c4';   // land masses
-    const C_FLOOR = '#c2d2e2';   // seafloor features
-    const C_GRAT  = '#a8bccf';   // graticule
+    // The band fade is applied by the simple basemap pass in update().
+    //
+    // What IS kept from the label overhaul is the VISIBILITY fix: sprites from
+    // makeTextSprite draw last with depth testing off (paint order — no more
+    // yellow veil from the water/slice layers overpainting the type) and carry
+    // a crisp dark casing + contrast-lifted fill, so the original mid-tone
+    // hues below survive every colour ramp instead of washing out.
+    const setBand = (s, near, far, base = 1) => {
+      s.userData.band = [near, far, base];
+      (this._banded ||= []).push(s);
+    };
 
     // graticule labels — mid band only (useless when very far or very close)
     for (let lon = 40; lon <= 110; lon += 10) {
-      const s = this.makeTextSprite(`${lon}°E`, { size: 34, color: C_GRAT, weight: 600 });
+      const s = this.makeTextSprite(`${lon}°E`, { size: 40, color: '#5a7896' });
       const [x, z] = toWorld(lon, DOMAIN.lat0 + 0.4);
       s.position.set(x, 0.6, z + 1.6);
-      setBand(s, 14, 150, 0.85, 40, 2);
+      setBand(s, 14, 150, 0.9);
       group.add(s);
     }
     for (let lat = -20; lat <= 30; lat += 10) {
       const s = this.makeTextSprite(lat === 0 ? 'EQ' : `${Math.abs(lat)}°${lat > 0 ? 'N' : 'S'}`,
-        { size: 34, color: C_GRAT, weight: 600 });
+        { size: 40, color: '#5a7896' });
       const [x, z] = toWorld(DOMAIN.lon0 + 0.4, lat);
       s.position.set(x - 1.8, 0.6, z);
-      setBand(s, 14, 150, 0.85, 40, 2);
+      setBand(s, 14, 150, 0.9);
       group.add(s);
     }
     // geographic labels — tiered zoom bands
-    //   [name, lon, lat, color, size, near, far, letter-tracking]
+    //   [name, lon, lat, color, size, near, far]
     const geoNames = [
-      // tier 0 · basins: only from afar. Wide tracking = map-style basin naming.
-      ['ARABIAN SEA',       64,   14,   C_OCEAN, 40, 46, 900, 7],
-      ['BAY OF BENGAL',     87.5, 12.5, C_OCEAN, 40, 46, 900, 7],
-      ['INDIAN OCEAN',      78,  -15,   C_OCEAN, 44, 52, 900, 8],
-      ['INDIA',             78.6, 21.5, C_LAND,  42, 46, 900, 8],
+      // tier 0 · basins: only from afar
+      ['ARABIAN SEA',       64,   14,   '#7fa3c0', 62, 46, 900],
+      ['BAY OF BENGAL',     87.5, 12.5, '#7fa3c0', 62, 46, 900],
+      ['INDIAN OCEAN',      78,  -15,   '#7fa3c0', 70, 52, 900],
+      ['INDIA',             78.6, 21.5, '#c9b896', 66, 46, 900],
       // tier 1 · seas & islands: mid zoom
-      ['Andaman Sea',       96.5,  9.5, C_OCEAN, 34, 16, 90, 1],
-      ['Laccadive Sea',     74,    6.5, C_OCEAN, 32, 16, 80, 1],
-      ['Somali Basin',      52,    2,   C_OCEAN, 33, 16, 90, 1],
-      ['Sri Lanka',         80.8,  7.8, C_LAND,  29, 12, 70, 0],
-      ['Sumatra',          100.5, -1.5, C_LAND,  33, 14, 80, 0],
-      ['Madagascar',        47,  -20.5, C_LAND,  34, 14, 80, 0],
+      ['Andaman Sea',       96.5,  9.5, '#6b8aa8', 42, 16, 90],
+      ['Laccadive Sea',     74,    6.5, '#6b8aa8', 38, 16, 80],
+      ['Somali Basin',      52,    2,   '#6b8aa8', 40, 16, 90],
+      ['Sri Lanka',         80.8,  7.8, '#b8a888', 34, 12, 70],
+      ['Sumatra',          100.5, -1.5, '#b8a888', 40, 14, 80],
+      ['Madagascar',        47,  -20.5, '#b8a888', 42, 14, 80],
       // tier 2 · seafloor features: mid-close zoom
-      ['Ninety East Ridge', 90.2, -8,   C_FLOOR, 28, 12, 60, 0],
-      ['Carlsberg Ridge',   61,    4,   C_FLOOR, 28, 12, 60, 0]
+      ['Ninety East Ridge', 90.2, -8,   '#5a7896', 34, 12, 60],
+      ['Carlsberg Ridge',   61,    4,   '#5a7896', 34, 12, 60]
     ];
-    for (const [name, lon, lat, color, sz, near, far, track] of geoNames) {
-      const s = this.makeTextSprite(name, { size: sz, color, weight: 700, track });
+    for (const [name, lon, lat, color, sz, near, far] of geoNames) {
+      const s = this.makeTextSprite(name, { size: sz, color, weight: 700 });
       const [x, z] = toWorld(lon, lat);
       const e = this.dispAt(lon, lat);
       s.position.set(x, e > 0 ? (e / 1000) * this.landScale + 1.3 : 0.9, z);
-      // basins (far band 900) outrank seas (~80) outrank ridges (~60)
-      setBand(s, near, far, 1, null, 10 + Math.round(far / 100));
+      setBand(s, near, far);
       group.add(s);
     }
     // city markers — close zoom only
@@ -984,9 +987,9 @@ export const Scene = {
       const dot = new THREE.Mesh(new THREE.SphereGeometry(0.16, 10, 8),
         new THREE.MeshBasicMaterial({ color: 0xffd9a0, transparent: true }));
       dot.position.set(x, y, z);
-      const s = this.makeTextSprite(name, { size: 26, color: '#ffeccd', weight: 600 });
+      const s = this.makeTextSprite(name, { size: 34, color: '#e8d5b0', weight: 600 });
       s.position.set(x, y + 1.1, z);
-      setBand(s, 6, 46, 1, 15, 8);
+      setBand(s, 6, 46);
       s.userData.dot = dot;          // dot follows its label's visibility
       group.add(dot, s);
     }
@@ -1197,6 +1200,28 @@ export const Scene = {
   update(dt, elapsed) {
     this.waterMat.uniforms.uTime.value = elapsed;
     this.skyMat.uniforms.uTime.value = elapsed;
+    // ---- basemap labels (plain world-scaled sprites) ------------------------
+    // Geographic names deliberately live OUTSIDE the adaptive engine below:
+    // they scale with the map like classic cartographic type (big basin names
+    // from afar that shrink as you zoom), with only the zoom-band fade applied
+    // here. See the note in buildLabels().
+    if (this._banded && this.labelGroup && this.labelGroup.visible) {
+      const cp = this.camera.position;
+      const sm = (e0, e1, x) => {
+        const t = Math.min(1, Math.max(0, (x - e0) / (e1 - e0)));
+        return t * t * (3 - 2 * t);
+      };
+      for (const ch of this._banded) {
+        const [near, far, base = 1] = ch.userData.band;
+        const d = ch.position.distanceTo(cp);
+        // ease in past `near`, ease out toward `far`
+        const a = sm(near * 0.72, near, d) * (1 - sm(far * 0.78, far, d)) * base;
+        ch.material.opacity = a;
+        ch.visible = a > 0.02;
+        const dot = ch.userData.dot;
+        if (dot) { dot.material.opacity = Math.max(a, 0.15); dot.visible = a > 0.02 || d < 60; }
+      }
+    }
     // ---- adaptive labels ---------------------------------------------------
     // Two jobs, both per-frame:
     //
