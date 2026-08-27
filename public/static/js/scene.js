@@ -982,11 +982,8 @@ export const Scene = {
     // geographic labels — tiered zoom bands
     //   [name, lon, lat, color, size, near, far]
     const geoNames = [
-      // tier 0 · basins: only from afar
-      ['ARABIAN SEA',       64,   14,   '#7fa3c0', 62, 46, 900],
-      ['BAY OF BENGAL',     87.5, 12.5, '#7fa3c0', 62, 46, 900],
-      ['INDIAN OCEAN',      78,  -15,   '#7fa3c0', 70, 52, 900],
-      ['INDIA',             78.6, 21.5, '#c9b896', 66, 46, 900],
+      // tier 0 (zoomed-out basin names: ARABIAN SEA, BAY OF BENGAL,
+      // INDIAN OCEAN, INDIA) removed by request — no giant far-view type.
       // tier 1 · seas & islands: mid zoom
       ['Andaman Sea',       96.5,  9.5, '#6b8aa8', 42, 16, 90],
       ['Laccadive Sea',     74,    6.5, '#6b8aa8', 38, 16, 80],
@@ -1006,24 +1003,9 @@ export const Scene = {
       setBand(s, near, far);
       group.add(s);
     }
-    // city markers — close zoom only
-    const cities = [
-      ['Mumbai', 72.87, 19.07], ['Chennai', 80.27, 13.08], ['Visakhapatnam · INCOIS', 83.3, 17.7],
-      ['Kochi', 76.26, 9.93], ['Colombo', 79.86, 6.93], ['Port Blair', 92.75, 11.66]
-    ];
-    for (const [name, lon, lat] of cities) {
-      const [x, z] = toWorld(lon, lat);
-      const e = Math.max(0, this.dispAt(lon, lat));
-      const y = (e / 1000) * this.landScale + 0.25;
-      const dot = new THREE.Mesh(new THREE.SphereGeometry(0.16, 10, 8),
-        new THREE.MeshBasicMaterial({ color: 0xffd9a0, transparent: true }));
-      dot.position.set(x, y, z);
-      const s = this.makeBasemapSprite(name, { size: 34, color: '#e8d5b0', weight: 600 });
-      s.position.set(x, y + 1.1, z);
-      setBand(s, 6, 46);
-      s.userData.dot = dot;          // dot follows its label's visibility
-      group.add(dot, s);
-    }
+    // City name labels (Mumbai, Chennai, Visakhapatnam, Kochi, Colombo,
+    // Port Blair) and their marker dots removed by request — the basemap
+    // shows sea/island/ridge names only.
     this.labelGroup = group;
     this.scene.add(group);
   },
