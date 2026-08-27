@@ -785,6 +785,32 @@ kbd, .kbd {
 #compass:hover .cmp-n { fill: var(--accent-hi); }
 #compass:hover .cmp-s { fill: var(--text-3); }
 
+/* ============================================================ pan control
+   Sits directly under the compass — same right gutter, same 34px round
+   footprint — so the two view controls read as one cluster. The button is
+   the drag-to-pan switch itself, so `.active` is its armed state. */
+#pan-btn {
+  position: absolute; z-index: 20;
+  right: var(--gutter);
+  top: calc(var(--tb-h) + var(--gutter) + 34px + 8px);
+  width: 34px; height: 34px; padding: 0; border-radius: 50%;
+  display: grid; place-items: center; cursor: pointer;
+  background: rgba(16, 20, 25, .92);
+  backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow);
+  color: var(--text-3); font-size: 12.5px;
+  transition: border-color .16s, background .16s, color .16s;
+}
+#pan-btn:hover { border-color: var(--line-strong); background: var(--surface-2); color: var(--text); }
+#pan-btn.active {
+  color: var(--accent-hi); border-color: var(--accent-line); background: var(--accent-wash);
+}
+
+/* While drag-to-pan is armed the whole canvas advertises it. */
+#gl.pan-cursor { cursor: grab !important; }
+#gl.pan-cursor:active { cursor: grabbing !important; }
+
 /* ============================================================ stats panel */
 #stats-panel {
   position: absolute; z-index: 36;
@@ -1043,6 +1069,9 @@ kbd, .kbd {
   #var-chips .var-chip:not(.active) { font-size: 0; gap: 0; }
   #inspector, #stats-panel { width: calc(100vw - var(--gutter) * 2); }
   #compass { display: none; }
+  /* The compass hides here, so the pan cluster must go with it — otherwise the
+     button floats alone against the top edge and the panel overlaps the rail. */
+  #pan-btn { display: none; }
 }
 
 /* ============================================================================

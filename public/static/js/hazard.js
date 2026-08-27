@@ -25,6 +25,7 @@ import { tchpAt, d26At, haversineKm } from './analysis.js';
 import { drawStormIntensity } from './charts.js';
 import { downloadJSON } from './export.js';
 import { toast } from './ui.js';
+import { makeCyclone } from './cyclone.js';
 
 const fmtLL = (lon, lat) => `${Math.abs(lat).toFixed(1)}°${lat >= 0 ? 'N' : 'S'} ${Math.abs(lon).toFixed(1)}°E`;
 
@@ -133,11 +134,33 @@ export const Hazard = {
       let peak = s.track[0], best = 0;
       for (const p of s.track) if ((p.wind_kt || 0) > best) { best = p.wind_kt || 0; peak = p; }
       if (peak.lon > 40 && peak.lon < 110) {
-        const lbl = Scene.makeTextSprite(`${s.name} ${s.season}`, {
-          size: 34, color: imdCat(best).css ? '#e8d5b0' : '#e8d5b0', weight: 700, bg: 'rgba(11,14,20,0.82)' });
+        const c = imdCat(best);
         const [px, pz] = toWorld(peak.lon, peak.lat);
-        lbl.position.set(px, 2.2, pz);
-        g.add(lbl);
+        // compact 3D storm at the lifetime-peak position, so a historical track
+        // reads as a storm rather than a coloured polyline
+        const cyc = makeCyclone({
+          windKt: best, lat: peak.lat, color: c.color, detail: 'compact', scale: 0.5 });
+        cyc.position.set(px, 0.5, pz);
+        g.add(cyc);
+        this._spin.push(cyc);
+        // Two-line callout: NAME (year) over category · peak wind.
+        // Collision priority scales with the storm's peak intensity, so when the
+        // Bay of Bengal is crowded the screen keeps MOCHA/BIPARJOY and drops the
+        // weaker systems rather than overprinting all seven into a pile.
+        // Both lines share ONE world anchor and are separated in SCREEN space by
+        // Scene.stackLabels — see the note there. Giving them their own world
+        // positions is what made the two lines print through each other as the
+        // camera pulled back.
+        const prio = 40 + Math.round(best);
+        const nm = Scene.makeTextSprite(`${s.name.toUpperCase()} ${s.season}`, {
+          size: 30, color: '#fdeedd', weight: 800, track: 2 });
+        Scene.registerLabel(nm, 10, 220, 1, 46, prio, `h-${s.sid}`);
+        const sub = Scene.makeTextSprite(`${c.abbr} · peak ${Math.round(best)} kt`, {
+          size: 23, color: c.css, weight: 700 });
+        Scene.registerLabel(sub, 10, 95, 1, 32, prio - 1, `h-${s.sid}`);
+        for (const l of [nm, sub]) l.position.set(px, 2.1, pz);
+        Scene.stackLabels([nm, sub]);
+        g.add(nm, sub);
       }
       g.userData.sid = s.sid;
       this.group.add(g);
@@ -199,29 +222,76 @@ export const Hazard = {
       g.add(this.coneGroup);
     }
 
-    // storm centre — spinning spiral marker
+    // ---- storm centre: full 3D animated cyclone -----------------------------
+    // Layered rain bands, a flaring eyewall funnel, CDO dome and differentially
+    // rotating vortex streaks, all sized and organised by max sustained wind.
     const now = f.track.find(p => p.tau_h === 0) || f.track[0];
     const [cx, cz] = toWorld(now.lon, now.lat);
-    const spiral = makeCycloneSprite();
-    spiral.position.set(cx, 1.3, cz);
-    spiral.scale.setScalar(3.4);
-    g.add(spiral);
-    this._spin.push(spiral);
-    const lbl = Scene.makeTextSprite(`◉ ${f.name.split(' ')[0]} · ${imdCat(now.wind_kt).abbr}`, {
-      size: 38, color: '#f0b090', weight: 800, bg: 'rgba(11,14,20,0.88)' });
-    lbl.position.set(cx, 3.2, cz);
-    g.add(lbl);
+    const cat = imdCat(now.wind_kt);
+    const cyc = makeCyclone({ windKt: now.wind_kt, lat: now.lat, color: cat.color, detail: 'full', scale: 1.15 });
+    cyc.position.set(cx, 0.55, cz);
+    g.add(cyc);
+    this._spin.push(cyc);
+    this.liveCyclone = cyc;
 
-    // forecast position dots
+    // RSMC-style stacked callout above the eye: name / category / wind+pressure
+    const m = cyc.userData.metrics;
+    const top = 0.55 + m.H * 1.25;
+    // All three lines share ONE world anchor just above the cloud shield; the
+    // leading between them is applied in SCREEN space by Scene.stackLabels, so
+    // the block stays rigid at every zoom instead of splaying apart when you
+    // close in and collapsing into itself when you pull back.
+    const nameLbl = Scene.makeTextSprite(f.name.split(' ')[0].toUpperCase(), {
+      size: 40, color: '#fff1e2', weight: 800, track: 4 });
+    Scene.registerLabel(nameLbl, 8, 260, 1, 40, 400, 'live');
+    const catLbl = Scene.makeTextSprite(`${cat.abbr} · ${cat.name}`, {
+      size: 30, color: cat.css, weight: 700 });
+    Scene.registerLabel(catLbl, 8, 150, 1, 34, 399, 'live');
+    const wLbl = Scene.makeTextSprite(`${Math.round(now.wind_kt)} kt · ${now.pres_mb} hPa · ${fmtLL(now.lon, now.lat)}`, {
+      size: 26, color: '#e6d3c2', weight: 600 });
+    Scene.registerLabel(wLbl, 8, 90, 1, 26, 398, 'live');
+    for (const l of [nameLbl, catLbl, wLbl]) l.position.set(cx, top + 0.05, cz);
+    Scene.stackLabels([nameLbl, catLbl, wLbl]);
+    // leader line from the callout stack down to the eye
+    const leader = new THREE.Line(
+      new THREE.BufferGeometry().setFromPoints([
+        new THREE.Vector3(cx, 0.6, cz), new THREE.Vector3(cx, top - 0.15, cz)]),
+      new THREE.LineBasicMaterial({ color: cat.color, transparent: true, opacity: 0.35 }));
+    g.add(nameLbl, catLbl, wLbl, leader);
+
+    // wind-radii callouts on the sea surface (gale / storm / hurricane force)
+    const radii = [
+      ['R34 gale 34 kt', m.R34, '#d9b48f'],
+      ...(now.wind_kt >= 50 ? [['R50 storm 50 kt', m.R50, '#e0975f']] : []),
+      ...(now.wind_kt >= 64 ? [['R64 hurricane 64 kt', m.R64, '#ffd9c0']] : [])
+    ];
+    for (const [txt, r, col] of radii) {
+      const s = Scene.makeTextSprite(`${txt} · ${Math.round(r * 111)} km`, {
+        size: 22, color: col, weight: 600 });
+      s.position.set(cx + r * 0.71, 0.75, cz + r * 0.71);
+      Scene.registerLabel(s, 10, 48, 1, 24, 30);
+      g.add(s);
+    }
+
+    // ---- forecast positions: small cyclones along the forecast path ---------
     for (const p of fut) {
       if (p.tau_h === 0) continue;
       const [x, z] = toWorld(p.lon, p.lat);
-      const d = new THREE.Mesh(new THREE.SphereGeometry(0.22, 10, 8),
-        new THREE.MeshBasicMaterial({ color: imdCat(p.wind_kt).color }));
-      d.position.set(x, 0.6, z);
+      const pc = imdCat(p.wind_kt);
+      const mini = makeCyclone({
+        windKt: p.wind_kt, lat: p.lat, color: pc.color, detail: 'compact', scale: 0.34 });
+      mini.position.set(x, 0.5, z);
+      mini.userData.phase = p.tau_h * 0.07;        // desync so they don't pulse in lockstep
+      g.add(mini);
+      this._spin.push(mini);
+      const d = new THREE.Mesh(new THREE.SphereGeometry(0.16, 10, 8),
+        new THREE.MeshBasicMaterial({ color: pc.color }));
+      d.position.set(x, 0.62, z);
       g.add(d);
-      const tl = Scene.makeTextSprite(`+${p.tau_h}h`, { size: 26, color: '#c9a58a' });
-      tl.position.set(x, 1.5, z);
+      const tl = Scene.makeTextSprite(`+${p.tau_h}h · ${pc.abbr} ${Math.round(p.wind_kt)}kt`, {
+        size: 24, color: '#e2c6ac', weight: 600 });
+      tl.position.set(x, 1.85, z);
+      Scene.registerLabel(tl, 9, 85, 1, 30, 200 - p.tau_h);
       g.add(tl);
     }
     this.forecastGroup = g;
@@ -293,7 +363,15 @@ export const Hazard = {
     if (this.group.visible && this.visible.tchp) this.paintTCHP();
   },
   update(elapsed) {
-    for (const s of this._spin) s.material.rotation = -elapsed * 1.4;
+    // only animate while the hazard theme is on screen — the vortex-streak
+    // buffers are per-frame writes and there is no point paying for them hidden
+    if (!this.group || !this.group.visible) return;
+    for (const c of this._spin) {
+      if (!c.userData.tick) continue;
+      let vis = true;
+      for (let o = c; o; o = o.parent) if (!o.visible) { vis = false; break; }
+      if (vis) c.userData.tick(elapsed + (c.userData.phase || 0));
+    }
   },
 
   // ------------------------------------------------------- advisories engine
@@ -472,29 +550,5 @@ export const Hazard = {
   }
 };
 
-// spinning cyclone spiral sprite
-let _cycTex = null;
-function makeCycloneSprite() {
-  if (!_cycTex) {
-    const c = document.createElement('canvas');
-    c.width = c.height = 128;
-    const ctx = c.getContext('2d');
-    ctx.translate(64, 64);
-    ctx.strokeStyle = 'rgba(240,176,144,0.95)';
-    ctx.lineWidth = 7; ctx.lineCap = 'round';
-    for (const s of [0, Math.PI]) {
-      ctx.beginPath();
-      for (let a = 0; a < 2.4; a += 0.08) {
-        const r = 8 + a * 20;
-        const x = Math.cos(a + s) * r, y = Math.sin(a + s) * r;
-        a === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
-      }
-      ctx.stroke();
-    }
-    ctx.beginPath(); ctx.arc(0, 0, 9, 0, 7);
-    ctx.fillStyle = 'rgba(255,235,220,0.95)'; ctx.fill();
-    _cycTex = new THREE.CanvasTexture(c);
-  }
-  return new THREE.Sprite(new THREE.SpriteMaterial({
-    map: _cycTex, transparent: true, depthWrite: false }));
-}
+// The old flat rotating spiral sprite lived here; storms are now real 3D
+// systems built by ./cyclone.js (makeCyclone).
