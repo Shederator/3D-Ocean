@@ -8,13 +8,14 @@
 // bot (@varuna1_bot).
 //
 // Anti-spam contract (strict):
-//   · Only the CURRENT (selected-timestamp) bulletin is ever sent — never a
-//     backlog, never per-scrub-step, never while the timeline is playing.
+//   · Every Telegram send describes the LIVE "now" pentad (TIME.nowIndex) —
+//     alerts NEVER depend on where the operator has scrubbed the timeline.
+//     Exploring 1998 or next month changes the panel, not the alerts.
 //   · Each unique bulletin is sent AT MOST ONCE — a persisted dedupe ledger
 //     (localStorage) survives reloads, so re-opening the app never re-sends.
 //   · Auto mode sends only (a) one on-duty digest per operator per day and
-//     (b) one message per NEW warning/severe alert, debounced 2.5 s and
-//     rate-limited to one send per 90 s.
+//     (b) one message when the LIVE bulletin newly reaches warning/severe —
+//     checked on a 10-min clock (not on timeline moves), rate-limited 90 s.
 //   · The bot token lives ONLY on the server (Cloudflare secret) — the
 //     browser talks to /api/telegram/* and never sees it.
 // ============================================================================
@@ -97,6 +98,12 @@ export const Advisory = {
     // Operator-on-duty digest: ONE bulletin for the live "now" pentad, once
     // per calendar day, a few seconds after boot so the engine is warm.
     setTimeout(() => this._dailyDigest(), 6000);
+    // Live-alert watchdog: re-evaluate the LIVE bulletin on a clock. This is
+    // the ONLY auto-send trigger — timeline moves never cause a send. The
+    // dedupe key makes repeat checks free: an unchanged live bulletin is a
+    // no-op, so the interval can never spam.
+    setInterval(() => this.checkLiveAlert(), 10 * 60e3);
+    setTimeout(() => this.checkLiveAlert(), 12000);
   },
 
   // ------------------------------------------------------- advisories engine
@@ -305,18 +312,16 @@ ${li(fishL)}
     this._send(b.text, [key, b.key], { silent: true, label: 'daily ops digest' });
   },
 
-  /** Debounced auto-send on timeline moves — warnings and above only. */
-  maybeAutoSend() {
-    if (!this.auto || !this.state || this.state.playing) return;
-    clearTimeout(this._sendTimer);
-    this._sendTimer = setTimeout(() => {
-      if (this.state.playing) return;
-      const b = this.buildBulletin(this.state.timeIdx);
-      if (b.level < 2) return;                              // watch/info: never auto
-      if (this._sent[b.key]) return;                        // already reported once
-      if (Date.now() - this._lastSendAt < 90e3) return;     // hard rate limit
-      this._send(b.text, [b.key], { silent: true, label: 'new alert' });
-    }, 2500);
+  /** Auto-send check — ALWAYS evaluates the LIVE "now" bulletin, regardless
+   *  of where the operator has scrubbed the timeline. Fires at most once per
+   *  unique live bulletin, warnings and above only. */
+  checkLiveAlert() {
+    if (!this.auto || !this.state) return;
+    const b = this.buildBulletin(TIME.nowIndex);
+    if (b.level < 2) return;                              // watch/info: never auto
+    if (this._sent[b.key]) return;                        // already reported once
+    if (Date.now() - this._lastSendAt < 90e3) return;     // hard rate limit
+    this._send(b.text, [b.key], { silent: true, label: 'live alert' });
   },
 
   async _send(text, keys, { silent = false, label = 'bulletin' } = {}) {
@@ -365,7 +370,8 @@ ${li(fishL)}
   onTimeChange() {
     this._badgePentad = -1;
     this.updateBadge();
-    this.maybeAutoSend();
+    // NOTE: deliberately no alert check here — Telegram alerts are pinned to
+    // the live "now" pentad and must not react to timeline exploration.
     const panel = document.getElementById('advisory-panel');
     if (panel && panel.classList.contains('open')) {
       const now = performance.now();
@@ -385,7 +391,7 @@ ${li(fishL)}
         document.getElementById(id)?.classList.remove('open');
       document.getElementById('btn-hazard')?.classList.remove('active');
       panel.classList.add('open');
-      this.maybeAutoSend();
+      this.checkLiveAlert();
     }
     const body = document.getElementById('adv-body');
     const keepScroll = refresh ? body.scrollTop : 0;
@@ -397,9 +403,13 @@ ${li(fishL)}
     const sec = (icon, title, meta = '') => `
       <div class="hz-sec"><i class="fa-solid ${icon}"></i><span>${title}</span>${meta ? `<em>${meta}</em>` : ''}</div>`;
 
-    const bulletin = this.buildBulletin(idx);
-    const preview = bulletin.text.replace(/<[^>]+>/g, '');
-    const alreadySent = !!this._sent[bulletin.key];
+    // The Telegram card ALWAYS deals in the LIVE "now" bulletin — what field
+    // teams would actually receive — independent of the explored timestamp.
+    const liveIdx = TIME.nowIndex;
+    const liveBulletin = this.buildBulletin(liveIdx);
+    const preview = liveBulletin.text.replace(/<[^>]+>/g, '').replace(/&amp;/g, '&');
+    const alreadySent = !!this._sent[liveBulletin.key];
+    const exploring = idx !== liveIdx;
 
     body.innerHTML = `
       <div class="hz-timestamp">
@@ -420,26 +430,27 @@ ${li(fishL)}
           <div class="hz-action"><i class="fa-solid fa-bullhorn"></i>${a.action}</div>
         </div>`).join('')}
 
-      ${sec('fa-paper-plane', 'Telegram alert service', 'field-team relay')}
+      ${sec('fa-paper-plane', 'Telegram alert service', `live conditions · ${fmtPentad(liveIdx)}`)}
       <div class="hz-card lvl-info" id="tg-card">
         <div id="tg-status-row" class="tg-status"><i class="fa-solid fa-circle-notch fa-spin"></i> Checking bot…</div>
+        ${exploring ? `<div class="tg-pin"><i class="fa-solid fa-thumbtack"></i> You are exploring <b>${fmtPentad(idx)}</b> — alerts stay pinned to <b>today's real conditions (${fmtPentad(liveIdx)})</b> and never follow the timeline.</div>` : ''}
         <div class="tg-controls">
           <button class="tog ${this.auto ? 'on' : ''}" id="tg-auto">
             <span class="tog-swatch" style="--sw:#7fd0a8"></span>
-            <span class="tog-name">Auto-alerts (once per new warning + one daily digest)</span>
+            <span class="tog-name">Auto-alerts (one daily digest + once per new live warning)</span>
           </button>
-          <button class="mini-btn" id="tg-send"><i class="fa-solid fa-paper-plane"></i> Send this bulletin now</button>
+          <button class="mini-btn" id="tg-send"><i class="fa-solid fa-paper-plane"></i> Send today's live bulletin now</button>
         </div>
         <div class="tg-meta" id="tg-meta">
-          ${alreadySent ? '<i class="fa-solid fa-check"></i> This exact bulletin was already sent — sending again is blocked for auto-alerts (manual send still allowed).' : '<i class="fa-solid fa-shield-halved"></i> This bulletin has not been sent yet.'}
+          ${alreadySent ? '<i class="fa-solid fa-check"></i> Today\u2019s live bulletin was already delivered — auto-alerts stay silent until conditions actually change (manual re-send still allowed).' : '<i class="fa-solid fa-shield-halved"></i> Today\u2019s live bulletin has not been sent yet.'}
           ${this._lastReport ? `<br><i class="fa-solid fa-clock-rotate-left"></i> Last sent: ${this._lastReport.label} · ${new Date(this._lastReport.when).toUTCString().slice(5, 22)} UTC · ${this._lastReport.sent} recipient${this._lastReport.sent === 1 ? '' : 's'}` : ''}
         </div>
-        <details class="hz-details"><summary><i class="fa-solid fa-chevron-right hz-chev"></i> Preview the exact message field teams receive</summary>
+        <details class="hz-details"><summary><i class="fa-solid fa-chevron-right hz-chev"></i> Preview the exact live message field teams receive</summary>
           <pre class="tg-preview">${preview.replace(/&/g, '&amp;').replace(/</g, '&lt;')}</pre>
         </details>
       </div>
 
-      <div class="note-box"><i class="fa-solid fa-satellite-dish"></i><b>How alerts work:</b> the bulletin above is written in plain language for hazard assessment, search-and-rescue support and fishery operations — no jargon, no coordinates. It always describes the <b>currently selected timestamp</b>, and each unique bulletin is delivered <b>at most once</b> (a persisted ledger blocks repeats, auto-sends are rate-limited and never fire during playback). To receive alerts, open Telegram, search for the bot and press <b>START</b>.</div>`;
+      <div class="note-box"><i class="fa-solid fa-satellite-dish"></i><b>How alerts work:</b> the cards above follow the timeline so you can study any date — but Telegram messages <b>always describe today's live ocean conditions</b>, no matter what you are exploring. Each unique live bulletin is delivered <b>at most once</b>: a persisted ledger blocks repeats, and a background check (every 10 min) sends a new message only when the live situation genuinely changes to warning level or above. To receive alerts, open Telegram, search for the bot and press <b>START</b>.</div>`;
 
     // ---- interactions ----
     document.getElementById('tg-auto').onclick = e => {
@@ -452,10 +463,12 @@ ${li(fishL)}
       const btn = e.currentTarget;
       btn.disabled = true;
       btn.innerHTML = '<i class="fa-solid fa-circle-notch fa-spin"></i> Sending…';
-      const b = this.buildBulletin(this.state.timeIdx);
-      await this._send(b.text, [b.key], { silent: false, label: 'manual bulletin' });
+      // Manual send is ALSO pinned to the live "now" bulletin — field teams
+      // must never receive a message about an explored/scrubbed date.
+      const b = this.buildBulletin(TIME.nowIndex);
+      await this._send(b.text, [b.key], { silent: false, label: 'manual live bulletin' });
       btn.disabled = false;
-      btn.innerHTML = '<i class="fa-solid fa-paper-plane"></i> Send this bulletin now';
+      btn.innerHTML = '<i class="fa-solid fa-paper-plane"></i> Send today\u2019s live bulletin now';
       this.renderPanel(true);
     };
 
