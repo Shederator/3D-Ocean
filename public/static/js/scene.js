@@ -904,17 +904,50 @@ export const Scene = {
     return sprites;
   },
 
+  /**
+   * PR 9 sprite renderer, VERBATIM — used only for the basemap geographic
+   * names. Plain canvas text at 1:1 resolution, no supersampling, no casing
+   * stroke, no contrast lifting, mipmapped texture, PR 9's exact canvas
+   * padding and world-scale law (w/size·1.5). This is what gives the names
+   * their PR 9 apparent size and weight; the overhauled makeTextSprite above
+   * (thick casing + near-white lift + tight padding) reads visibly bigger
+   * and heavier at the same nominal size, and stays for hazard callouts only.
+   *
+   * The ONLY addition is the paint-order visibility fix: depthTest off and a
+   * top render order, so the semi-transparent water/slice layers can no
+   * longer overpaint the type with a yellow veil. Nothing about the glyphs
+   * themselves is altered.
+   */
+  makeBasemapSprite(text, { size = 44, color = '#9db8d4', bg = null, weight = 600, font = 'Inter' } = {}) {
+    const c = document.createElement('canvas');
+    const ctx = c.getContext('2d');
+    ctx.font = `${weight} ${size}px ${font}`;
+    const w = Math.ceil(ctx.measureText(text).width) + 26, h = size + 22;
+    c.width = w; c.height = h;
+    const ctx2 = c.getContext('2d');
+    if (bg) { ctx2.fillStyle = bg; ctx2.beginPath(); ctx2.roundRect(0, 0, w, h, 12); ctx2.fill(); }
+    ctx2.font = `${weight} ${size}px ${font}`;
+    ctx2.fillStyle = color; ctx2.textAlign = 'center'; ctx2.textBaseline = 'middle';
+    ctx2.fillText(text, w / 2, h / 2 + 2);
+    const tex = new THREE.CanvasTexture(c);
+    tex.anisotropy = 4;
+    const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false, depthTest: false });
+    const spr = new THREE.Sprite(mat);
+    spr.renderOrder = LABEL_ORDER;
+    spr.scale.set(w / size * 1.5, h / size * 1.5, 1);
+    return spr;
+  },
+
   buildLabels() {
     const group = new THREE.Group();
-    // BASEMAP labels are deliberately NOT registered with the adaptive
-    // constant-screen-size engine (registerLabel / the pass in update()).
-    // That engine holds type at a fixed pixel size, which made the basin
-    // names dominate the map at most zoom levels. Basemap type instead uses
-    // the original plain law: sprites scaled in WORLD units, so the names
-    // scale WITH the map — big cartographic basin type from afar that shrinks
-    // naturally as you zoom in, exactly proportionate to the feature it names.
+    // BASEMAP labels are the PR 9 implementation, verbatim: PR 9 sprites
+    // (makeBasemapSprite above — same text scale, font size, colours, canvas
+    // metrics and world-scale law) that are deliberately NOT registered with
+    // the adaptive constant-screen-size engine. They scale in WORLD units, so
+    // the names shrink naturally with the map as you zoom — classic
+    // cartographic type, exactly as PR 9 renders it.
     //
-    // Each label still carries a zoom band [near, far] in world units of
+    // Each label carries a zoom band [near, far] in world units of
     // camera-to-label distance: fully visible inside the band, smooth fade at
     // both ends, so the screen never clutters:
     //   · far view  → only ocean basins & INDIA
@@ -922,11 +955,9 @@ export const Scene = {
     //   · close view→ cities & local features; regional text gone
     // The band fade is applied by the simple basemap pass in update().
     //
-    // What IS kept from the label overhaul is the VISIBILITY fix: sprites from
-    // makeTextSprite draw last with depth testing off (paint order — no more
-    // yellow veil from the water/slice layers overpainting the type) and carry
-    // a crisp dark casing + contrast-lifted fill, so the original mid-tone
-    // hues below survive every colour ramp instead of washing out.
+    // The only non-PR-9 element is the paint-order visibility fix inside
+    // makeBasemapSprite (depth test off + top render order) — the fix for the
+    // yellow water-layer veil, with zero effect on glyph size or weight.
     const setBand = (s, near, far, base = 1) => {
       s.userData.band = [near, far, base];
       (this._banded ||= []).push(s);
@@ -934,14 +965,14 @@ export const Scene = {
 
     // graticule labels — mid band only (useless when very far or very close)
     for (let lon = 40; lon <= 110; lon += 10) {
-      const s = this.makeTextSprite(`${lon}°E`, { size: 40, color: '#5a7896' });
+      const s = this.makeBasemapSprite(`${lon}°E`, { size: 40, color: '#5a7896' });
       const [x, z] = toWorld(lon, DOMAIN.lat0 + 0.4);
       s.position.set(x, 0.6, z + 1.6);
       setBand(s, 14, 150, 0.9);
       group.add(s);
     }
     for (let lat = -20; lat <= 30; lat += 10) {
-      const s = this.makeTextSprite(lat === 0 ? 'EQ' : `${Math.abs(lat)}°${lat > 0 ? 'N' : 'S'}`,
+      const s = this.makeBasemapSprite(lat === 0 ? 'EQ' : `${Math.abs(lat)}°${lat > 0 ? 'N' : 'S'}`,
         { size: 40, color: '#5a7896' });
       const [x, z] = toWorld(DOMAIN.lon0 + 0.4, lat);
       s.position.set(x - 1.8, 0.6, z);
@@ -968,7 +999,7 @@ export const Scene = {
       ['Carlsberg Ridge',   61,    4,   '#5a7896', 34, 12, 60]
     ];
     for (const [name, lon, lat, color, sz, near, far] of geoNames) {
-      const s = this.makeTextSprite(name, { size: sz, color, weight: 700 });
+      const s = this.makeBasemapSprite(name, { size: sz, color, weight: 700 });
       const [x, z] = toWorld(lon, lat);
       const e = this.dispAt(lon, lat);
       s.position.set(x, e > 0 ? (e / 1000) * this.landScale + 1.3 : 0.9, z);
@@ -987,7 +1018,7 @@ export const Scene = {
       const dot = new THREE.Mesh(new THREE.SphereGeometry(0.16, 10, 8),
         new THREE.MeshBasicMaterial({ color: 0xffd9a0, transparent: true }));
       dot.position.set(x, y, z);
-      const s = this.makeTextSprite(name, { size: 34, color: '#e8d5b0', weight: 600 });
+      const s = this.makeBasemapSprite(name, { size: 34, color: '#e8d5b0', weight: 600 });
       s.position.set(x, y + 1.1, z);
       setBand(s, 6, 46);
       s.userData.dot = dot;          // dot follows its label's visibility
