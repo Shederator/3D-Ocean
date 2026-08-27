@@ -497,8 +497,10 @@ function setupPicking(canvas) {
         }
       }
     }
-    const inst = Markers.pick(ray);
-    if (inst) actions.selectInstrument(inst);
+    // marker engine: screen-space pick — cluster badges expand, singles select
+    const hit = Markers.pickScreen(e.clientX, e.clientY);
+    if (hit?.cluster) { Markers.expandCluster(hit.cluster); return; }
+    if (hit?.inst) actions.selectInstrument(hit.inst);
   });
 
   const plane = new THREE.Plane();
@@ -506,11 +508,13 @@ function setupPicking(canvas) {
   let probeTick = 0;
   canvas.addEventListener('pointermove', e => {
     if (++probeTick % 2) return;
+    // marker engine: hover tooltip + cursor (pure 2D math, no raycast).
+    // Stands down while an analysis drawing tool owns the clicks.
+    const over = Analysis.mode ? Markers.hover(-999, -999) : Markers.hover(e.clientX, e.clientY);
+    canvas.style.cursor = over ? 'pointer' : 'default';
+    if (over || (state.mode !== 'slice' && state.mode !== 'volume')) { probe.style.display = 'none'; return; }
     mouse.set((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
     ray.setFromCamera(mouse, Scene.camera);
-    const inst = Markers.pick(ray);
-    canvas.style.cursor = inst ? 'pointer' : 'default';
-    if (state.mode !== 'slice' && state.mode !== 'volume') { probe.style.display = 'none'; return; }
     const y = -(state.depth / 1000) * Scene.ve;
     plane.set(new THREE.Vector3(0, 1, 0), -y);
     if (ray.ray.intersectPlane(plane, hit)) {
@@ -529,7 +533,7 @@ function setupPicking(canvas) {
     }
     probe.style.display = 'none';
   });
-  canvas.addEventListener('pointerleave', () => probe.style.display = 'none');
+  canvas.addEventListener('pointerleave', () => { probe.style.display = 'none'; Markers.hover(-999, -999); });
 }
 
 // ------------------------------------------------------------------ loop

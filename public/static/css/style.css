@@ -1150,3 +1150,21 @@ kbd, .kbd {
 @media (max-width: 860px) {
   #analysis-panel, #hazard-panel { width: calc(100vw - var(--gutter) * 2); }
 }
+
+/* ============================================== marker engine tooltip */
+#marker-tip {
+  position: fixed; z-index: 60; pointer-events: none;
+  opacity: 0; transition: opacity .12s ease;
+  max-width: 236px; padding: 8px 11px 7px;
+  border-radius: var(--r-sm);
+  background: rgba(11,14,20,.96); border: 1px solid var(--line-strong);
+  border-left: 2.5px solid rgba(140,180,200,.9);
+  box-shadow: var(--shadow);
+}
+#marker-tip .mt-name { font-size: 11.5px; font-weight: 600; color: var(--text); line-height: 1.3; }
+#marker-tip .mt-sub  { font-size: 9.5px; color: var(--text-2); margin-top: 3px; line-height: 1.5; }
+#marker-tip .mt-kind { font-weight: 600; }
+#marker-tip .mt-hint {
+  font-size: 8.5px; font-family: var(--mono); letter-spacing: .06em;
+  color: var(--text-4); margin-top: 5px; text-transform: uppercase;
+}
