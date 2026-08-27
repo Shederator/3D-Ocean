@@ -225,6 +225,16 @@ export function positionAt(inst, stepIdx) {
   if (!fixes || fixes.length < 2) {
     return { lon: inst.lon, lat: inst.lat, time: inst.time, cycle: inst.cycle, held: 'static', frac: 0 };
   }
+  // Pentads beyond today are the seasonal OUTLOOK: future platform positions
+  // are UNKNOWABLE, so no platform may move there. Hold at the newest real
+  // GPS fix and flag it — the UI dims the marker and says so. (Previously the
+  // day-of-year projection fell back to LAST year's real fixes here, which was
+  // real data but visually implied we knew future positions. We don't.)
+  if (stepIdx > TIME.nowIndex) {
+    const f = fixes[fixes.length - 1];
+    return { lon: f.lon, lat: f.lat, time: new Date(f.t), cycle: f.cycle,
+             held: 'future', frac: fixes.length - 1 };
+  }
   const target = timeOfStep(stepIdx);
   const first = fixes[0].t, last = fixes[fixes.length - 1].t;
   // candidate real instants with the target's month/day, newest year first
@@ -278,13 +288,17 @@ export function profileAtTime(inst, stepIdx) {
   }
   if (!best) return null;
   const exact = Number(best.t.split('-')[1]) - 1 === mm;
+  const outlook = stepIdx > TIME.nowIndex;
   return {
     profile: best.profile,
     label: best.t,
     exactMonth: exact,
-    note: exact
-      ? `Real ${best.t} monthly-mean subsurface T/S (GTS reports via OSMC)`
-      : `Nearest real reported month (${best.t}) — no GTS reports for this calendar month`
+    outlook,
+    note: outlook
+      ? `Seasonal outlook — the playback date is in the future, so the mooring's real ${best.t} monthly mean is shown as the seasonal expectation for this month (not an observation of the future)`
+      : exact
+        ? `Real ${best.t} monthly-mean subsurface T/S (GTS reports via OSMC)`
+        : `Nearest real reported month (${best.t}) — no GTS reports for this calendar month`
   };
 }
 

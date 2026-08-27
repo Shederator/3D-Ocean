@@ -56,6 +56,24 @@ const r = await page.evaluate(async () => {
   }
   ok('argo markers move with playback', moved > 30, `${moved}/60 moved between pentad 10 and 60`);
 
+  // 3b) OUTLOOK honesty — future positions are unknowable: between two future
+  // pentads NO platform may move; markers hold at their newest real fix.
+  const fut1 = Math.min(72, om.TIME.nowIndex + 5), fut2 = 72;
+  if (fut1 < fut2) {
+    actions.setTimeIndex(fut1);
+    const pf1 = argosWithFixes.slice(0, 60).map(f => { const g = Markers.byId[f.id]; return [g.position.x, g.position.z]; });
+    const heldF = argosWithFixes.slice(0, 60).every(f => f._playback?.held === 'future');
+    actions.setTimeIndex(fut2);
+    const pf2 = argosWithFixes.slice(0, 60).map(f => { const g = Markers.byId[f.id]; return [g.position.x, g.position.z]; });
+    let movedFut = 0;
+    for (let i = 0; i < pf1.length; i++)
+      if (Math.hypot(pf1[i][0] - pf2[i][0], pf1[i][1] - pf2[i][1]) > 1e-6) movedFut++;
+    ok('no platform moves in the outlook (future)', movedFut === 0 && heldF,
+      `${movedFut}/60 moved between future pentads ${fut1}→${fut2}; held=future flags ${heldF ? 'set' : 'MISSING'}`);
+    const gf = inst.positionAt(Fleet.gliders[0], fut2);
+    ok('glider held at newest fix in outlook', gf.held === 'future', `held=${gf.held}`);
+  }
+
   // glider movement
   const gl = Fleet.gliders[0];
   const g10 = positionAt(gl, 10), g60 = positionAt(gl, 60);

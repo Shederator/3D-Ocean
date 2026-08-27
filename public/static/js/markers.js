@@ -234,8 +234,10 @@ export const Markers = {
     const [x, z] = toWorld(p.lon, p.lat);
     g.position.set(x, 0, z);
     inst._playback = p;                       // inspector reads this for honest labels
-    // held markers (outside the platform's real observed window) dim slightly
-    const dim = p.held === 'pre' || p.held === 'post';
+    // held markers dim slightly: outside the platform's real observed window,
+    // or in the OUTLOOK (future positions are unknowable — marker holds at its
+    // newest real fix)
+    const dim = p.held === 'pre' || p.held === 'post' || p.held === 'future';
     const model = g.userData.model;
     if (model && g.userData._dimmed !== dim) {
       g.userData._dimmed = dim;

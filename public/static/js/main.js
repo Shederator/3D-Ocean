@@ -121,11 +121,18 @@ const actions = {
     requestAnimationFrame(step);
   },
   setTimeIndex(i) {
+    const wasOutlook = state.timeIdx > TIME.nowIndex;
     state.timeIdx = Math.max(0, Math.min(TIME.steps - 1, i));
     const tn = tNorm(state.timeIdx);
     Fields.setTime(tn);
     Particles.setTime(tn);
     Markers.setTime(state.timeIdx);   // platforms move along their REAL fixes
+    // Honest-semantics notice the first time playback crosses into the future
+    const isOutlookNow = state.timeIdx > TIME.nowIndex;
+    if (isOutlookNow && !wasOutlook && !state._outlookToastShown) {
+      state._outlookToastShown = true;
+      toast('Seasonal OUTLOOK — fields show the real WOA/GODAS/MODIS monthly climatology for these dates; platforms hold at their newest real fix (future positions are unknowable)', 'fa-cloud-sun');
+    }
     if (state.mode === 'iso') state.isoDirty = true;
     refreshTimeUI(UI);
     refreshStats(UI);

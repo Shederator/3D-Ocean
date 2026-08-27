@@ -164,11 +164,19 @@ node tools/playback_qa.mjs
   fixes; pentad dates are projected onto the years each platform actually reported (newest wins);
   outside a platform's observed window the marker dims and the inspector labels the shown data
   *held — nearest real fix* / *monthly mean* rather than pretending.
+- **Outlook honesty (future pentads)**: pentads after today's real date are the seasonal OUTLOOK.
+  The gridded fields legitimately keep changing there — they are the *real* WOA23/GODAS/MODIS
+  monthly climatology for those calendar dates (a seasonal expectation, clearly badged OUTLOOK —
+  not fake data). But future *platform positions* are unknowable, so **no Argo/glider marker moves
+  past today**: `positionAt()` returns `held:'future'` beyond `TIME.nowIndex`, the marker holds at
+  its newest real GPS fix and dims, mooring profiles are labelled *outlook · monthly mean*, and a
+  one-time toast explains the semantics when playback first crosses into the future.
 - **Instant loading**: 19.5 MB int16 atlases → 4.94 MB int8+gzip (v3) decoded with the browser-native
   `DecompressionStream`; boot fetches bathymetry, atlases and fleet in parallel.
 - **Cloudflare Workers wall-clock fix**: Workers freeze `Date.now()` during module init (all API
   timestamps showed 1970) — a `refreshTimeNow()` middleware recomputes the time axis per request.
-- `tools/playback_qa.mjs` headless QA: **15/15 checks pass** — 60/60 sampled argo markers moved between
-  pentads 10↔60, glider tracked its real mission (90.0°E,4.7°S → 84.7°E,0.0°S), mooring profile
-  switched 2026-01→2026-07, all variables real + seasonal + finite anomaly, inspector followed
-  playback, zero JS errors.
+- `tools/playback_qa.mjs` headless QA: **17/17 checks pass** — 60/60 sampled argo markers moved between
+  past pentads 10↔60, **0/60 moved between future pentads** (all flagged `held=future`), glider
+  tracked its real mission (90.0°E,4.7°S → 84.7°E,0.0°S) and held at its newest fix in the outlook,
+  mooring profile switched 2026-01→2026-07, all variables real + seasonal + finite anomaly,
+  inspector followed playback, zero JS errors.

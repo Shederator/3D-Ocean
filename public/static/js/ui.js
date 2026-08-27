@@ -900,12 +900,15 @@ export function renderInspector(UI, inst) {
     const trackPts = inst.trajectory || inst.track || null;
     // honest time labels: what instant of REAL data is on display right now
     const obsLabel = seriesHit
-      ? `${seriesHit.label} <small>(monthly mean)</small>`
+      ? `${seriesHit.label} <small>(${seriesHit.outlook ? 'outlook · monthly mean' : 'monthly mean'})</small>`
       : pb && !pb.held ? `${fmtDateY(pb.time)} <small>(interp. fixes)</small>`
+      : pb && pb.held === 'future' ? `${fmtDateY(pb.time)} <small>(newest real fix — outlook)</small>`
       : pb && pb.held !== 'static' ? `${fmtDateY(pb.time)} <small>(nearest real fix)</small>`
       : fmtDateY(inst.time);
     const pbNote = seriesHit
       ? `<div class="note-box"><i class="fa-solid fa-clock-rotate-left"></i>${seriesHit.note}</div>`
+      : pb && pb.held === 'future'
+        ? `<div class="note-box"><i class="fa-solid fa-anchor"></i>The playback date is in the future (seasonal outlook) — platform positions cannot be known ahead of time, so the marker holds at its newest real GPS fix (${fmtDateY(pb.time)}). Nothing is predicted or invented.</div>`
       : pb && (pb.held === 'pre' || pb.held === 'post')
         ? `<div class="note-box"><i class="fa-solid fa-anchor"></i>Playback date is outside this platform's real observed window — marker holds at its ${pb.held === 'pre' ? 'first' : 'last'} real GPS fix (${fmtDateY(pb.time)}). Nothing is extrapolated.</div>`
         : pb && !pb.held
