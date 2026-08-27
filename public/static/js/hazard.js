@@ -270,10 +270,13 @@ export const Hazard = {
     const top = 0.55 + m.H * 1.25;
     const stk = `live-${storm.sid}`;
     const basePrio = primary ? 400 : 360;
-    const nameLbl = Scene.makeTextSprite(storm.name.toUpperCase(), {
+    // the storm is a real 2023/24 system mapped onto the playback year by
+    // calendar date — the label carries its real season so the scene never
+    // reads as if a 2023 storm were being passed off as the playback year
+    const nameLbl = Scene.makeTextSprite(`${storm.name.toUpperCase()} ${storm.season}`, {
       size: primary ? 40 : 32, color: '#fff1e2', weight: 800, track: 4 });
     Scene.registerLabel(nameLbl, 8, 260, 1, 40, basePrio, stk);
-    const catLbl = Scene.makeTextSprite(`${cat.abbr} · ${cat.name}`, {
+    const catLbl = Scene.makeTextSprite(`${cat.abbr} · ${cat.name} · season analog`, {
       size: primary ? 30 : 24, color: cat.css, weight: 700 });
     Scene.registerLabel(catLbl, 8, 150, 1, 34, basePrio - 1, stk);
     const wLbl = Scene.makeTextSprite(
@@ -622,6 +625,10 @@ export const Hazard = {
         <span class="hz-tile-l">${RISKW[level]}</span>
       </div>`;
 
+    // uniform section header — gives the panel a consistent professional rhythm
+    const sec = (icon, title, meta = '') => `
+      <div class="hz-sec"><i class="fa-solid ${icon}"></i><span>${title}</span>${meta ? `<em>${meta}</em>` : ''}</div>`;
+
     // ---- live storm forecast section (primary storm) ----
     let liveHTML = '';
     if (this.live.length) {
@@ -645,12 +652,16 @@ export const Hazard = {
         <div class="hz-live-head">
           <span class="hz-live-badge" style="--c:${cat.css}">${cat.abbr}</span>
           <div class="hz-live-title">
-            <b>${storm.name}</b> — live VARUNA forecast
-            <small>analysis = real IBTrACS fix ${fc.analysis.time.slice(0, 16).replace('T', ' ')}Z (${storm.season} season analog) · ${Math.round(A.wind_kt)} kt${A.pres_mb ? ` · ${A.pres_mb} hPa` : ''} · ${fmtLL(A.lon, A.lat)}</small>
+            <div class="hz-live-name"><b>${storm.name}</b><span class="hz-analog-pill" title="Real ${storm.season} storm matched to this calendar date — not a ${TIME.year} event">${storm.season} season analog</span></div>
+            <small>${cat.name} · analysis = real IBTrACS fix <b>${fc.analysis.time.slice(0, 16).replace('T', ' ')}Z</b> · ${Math.round(A.wind_kt)} kt${A.pres_mb ? ` · ${A.pres_mb} hPa` : ''} · ${fmtLL(A.lon, A.lat)}</small>
           </div>
         </div>
         <div class="chart-block">
-          <div class="chart-title">Intensity — observed · <span style="color:#d98a6a">model forecast</span> · <span style="color:#cfd6df">verifying best track</span></div>
+          <div class="hz-legend">
+            <span class="hz-leg"><i style="--c:#9aa4b2"></i>observed</span>
+            <span class="hz-leg"><i style="--c:#d98a6a"></i>VARUNA forecast</span>
+            <span class="hz-leg"><i style="--c:#cfd6df"></i>verifying best track</span>
+          </div>
           <canvas class="chart-canvas" id="hz-fc-int"></canvas>
         </div>
         <table class="hz-fc-table">
@@ -670,8 +681,8 @@ export const Hazard = {
       liveHTML = `
       <div class="hz-live quiet">
         <i class="fa-solid fa-circle-check"></i>
-        <div><b>No active cyclone at this timestamp.</b>
-        <small>No real IBTrACS system was alive on these calendar dates (2023–24 seasons). The genesis field below shows where the real ocean state could support formation — scrub the timeline or click the risk strip to find active-storm periods.</small></div>
+        <div><b>No active cyclone at this calendar date</b>
+        <small>No real 2023–24 IBTrACS system was alive on these dates. The seasonal outlook below shows where the real ocean state could support formation — click the strip or a storm in the catalog to jump to an active period.</small></div>
       </div>`;
     }
 
@@ -706,12 +717,17 @@ export const Hazard = {
 
     body.innerHTML = `
       <div class="hz-timestamp">
-        <i class="fa-solid fa-clock"></i>
-        <b>${fmtPentad(idx)} ${TIME.year}</b> · pentad ${idx + 1}/73 ·
+        <i class="fa-regular fa-clock"></i>
+        <b>${fmtPentad(idx)}</b>
+        <span class="hz-ts-meta">pentad ${idx + 1}/73</span>
         <span class="hz-phase ${phase}">${phase.toUpperCase()}</span>
-        <small>every prediction below is generated from the real ocean state at this timestamp</small>
+      </div>
+      <div class="hz-analog-note">
+        <i class="fa-solid fa-circle-info"></i>
+        <span>Playback runs a <b>climatological year</b> — cyclones shown are <b>real 2023–24 IBTrACS storms</b> matched to this calendar date (season analogs), <b>not ${TIME.year} events</b>. Every prediction below is generated from the real ocean state at this timestamp.</span>
       </div>
 
+      ${sec('fa-gauge-high', 'Risk dashboard', 'this pentad')}
       <div class="hz-tiles">
         ${tile('Cyclone', cycLevel, this.live.length ? this.live[0].storm.name : `OGP ${Math.max(...basins.map(b => b.peak)).toFixed(2)}`, 'fa-hurricane')}
         ${tile('Heatwave', env.mhw.level, env.mhw.max > 0 ? `+${env.mhw.max.toFixed(1)}°C` : '—', 'fa-temperature-arrow-up')}
@@ -721,13 +737,16 @@ export const Hazard = {
         ${tile('Rough seas', env.seas.level, env.seas.monsoon ? '2.5–4 m' : 'calm', 'fa-water')}
       </div>
 
+      ${sec('fa-hurricane', 'Live cyclone forecast', this.live.length ? 'VARUNA engine · +72 h' : 'no active system')}
       ${liveHTML}
 
-      <div class="chart-block" style="margin-top:12px">
-        <div class="chart-title">Annual cyclone-risk outlook (OGP max, 73 pentads) — ticks = real genesis dates · click to jump</div>
+      ${sec('fa-calendar-days', 'Seasonal cyclone outlook', 'OGP max · 73 pentads')}
+      <div class="chart-block">
         <canvas class="chart-canvas" id="hz-risk-strip" style="cursor:pointer"></canvas>
+        <div class="chart-hint"><i class="fa-solid fa-hand-pointer"></i>▲ markers = real 2023–24 genesis dates · click anywhere on the strip to jump the timeline</div>
       </div>
 
+      ${sec('fa-layer-group', 'Map layers')}
       <div class="hz-toggles">
         <button class="tog ${this.visible.cone ? 'on' : ''}" data-hz="cone"><span class="tog-swatch" style="--sw:#e0975f"></span><span class="tog-name">Forecast cone (backtested errors)</span><span class="tog-meta">+72 h</span></button>
         <button class="tog ${this.visible.ogp ? 'on' : ''}" data-hz="ogp"><span class="tog-swatch" style="--sw:#c46cc0"></span><span class="tog-name">Genesis potential field (OGP)</span><span class="tog-meta">0–1</span></button>
@@ -735,7 +754,7 @@ export const Hazard = {
         <button class="tog ${this.visible.tracks ? 'on' : ''}" data-hz="tracks"><span class="tog-swatch" style="--sw:#d98a6a"></span><span class="tog-name">Best tracks (IBTrACS)</span><span class="tog-meta">${this.storms.length} real</span></button>
       </div>
 
-      <div class="chart-title" style="margin:12px 0 8px">Advisories generated at this timestamp</div>
+      ${sec('fa-tower-broadcast', 'Advisories', 'generated at this timestamp')}
       ${adv.map(a => `
         <div class="hz-card lvl-${a.level}">
           <div class="hz-card-head">
@@ -747,12 +766,14 @@ export const Hazard = {
           <div class="hz-action"><i class="fa-solid fa-bullhorn"></i>${a.action}</div>
         </div>`).join('')}
 
+      ${sec('fa-vial-circle-check', 'Forecast verification', 'backtest vs real best tracks')}
       <details class="hz-details" ${this._btOpen ? 'open' : ''} id="hz-bt-details">
-        <summary><i class="fa-solid fa-vial-circle-check"></i> Forecast verification — backtest against real best tracks</summary>
+        <summary><i class="fa-solid fa-chevron-right hz-chev"></i> Skill table — ${this.storms.length} storms, homogeneous replay from every real analysis</summary>
         ${btHTML}
       </details>
 
-      <div class="chart-title" style="margin:14px 0 8px">Real storms in the dataset (IBTrACS v04r01) — click to jump to its dates</div>
+      ${sec('fa-database', 'Storm catalog', 'IBTrACS v04r01 · 2023–24 seasons')}
+      <div class="hz-cat-hint">Click a storm to move the timeline into its real lifetime.</div>
       <div class="hz-storm-list">
         ${this.storms.map(s => {
           const peak = s.track.reduce((a, b) => ((b.wind_kt || 0) > (a.wind_kt || 0) ? b : a), s.track[0]);
@@ -760,8 +781,10 @@ export const Hazard = {
           const active = this.live.some(l => l.storm.sid === s.sid);
           return `<button class="hz-storm ${active ? 'live-now' : ''}" data-sid="${s.sid}">
             <span class="hz-dot" style="--c:${c.css}"></span>
-            <span class="hz-sname">${s.name}${active ? ' <span class="hz-live-tag">ACTIVE</span>' : ''}</span>
-            <span class="hz-smeta">${s.season} · ${c.abbr} · ${Math.round(peak.wind_kt || 0)} kt</span>
+            <span class="hz-sname">${s.name}</span>
+            <span class="hz-syear">${s.season}</span>
+            ${active ? '<span class="hz-live-tag">ON MAP</span>' : ''}
+            <span class="hz-smeta">${c.abbr} ${Math.round(peak.wind_kt || 0)}kt</span>
           </button>`;
         }).join('')}
       </div>
