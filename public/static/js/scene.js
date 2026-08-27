@@ -43,6 +43,12 @@ const BASE_KM = 7.9;                          // diorama block bottom (km)
 //           late, city names early — and no call site declares anything new.
 // LABEL_FLOOR_PX  …but never damp a name below legibility; it holds here.
 // ---------------------------------------------------------------------------
+// WASD/QE flight. Speed is a fraction of the visible viewport PER SECOND, not
+// a world-unit speed: zoomed in you inch along, zoomed out you cross the basin,
+// which is what makes the same key feel right at every scale.
+const FLY_SPEED = 0.55;
+const FLY_BOOST = 2.6;   // held Shift, like creative-mode sprint
+
 const LABEL_PX = 0.62;
 const LABEL_MIN = 0.04;
 const LABEL_MAX = 24.0;
@@ -1097,6 +1103,54 @@ export const Scene = {
       if (s < 1) requestAnimationFrame(step);
     };
     requestAnimationFrame(step);
+  },
+
+  /**
+   * Raise/lower the view, keeping the camera's offset to the target rigid —
+   * the vertical counterpart of panBy, for Q/E.
+   *
+   * Clamped to the camera's own Y rather than the target's: the target sits at
+   * y=-6 and the camera far above it, so bounding the target would let the
+   * camera climb past maxDistance and the map would shrink to nothing.
+   */
+  liftBy(dyFrac) {
+    const t = this.controls.target, cam = this.camera.position;
+    const d = Math.hypot(cam.x - t.x, cam.y - t.y, cam.z - t.z);
+    const span = 2 * d * Math.tan(this.camera.fov * Math.PI / 360);
+    let dy = dyFrac * span;
+    // keep the camera between just above the sea surface and the orbit ceiling
+    const yMin = 6, yMax = 300;
+    dy = Math.min(yMax - cam.y, Math.max(yMin - cam.y, dy));
+    t.y += dy;
+    cam.y += dy;
+  },
+
+  /**
+   * Continuous WASD/QE flight, driven once per frame from the animate loop.
+   * `keys` is the live set of held keys; dt keeps the speed frame-rate
+   * independent, so it feels the same at 30 and 144 fps.
+   *
+   * Movement is expressed as a fraction of the viewport per second and routed
+   * through panBy/liftBy, so it inherits their screen-relative direction and
+   * zoom scaling: close in you creep, far out you cover ground, exactly as the
+   * D-pad and drag do.
+   */
+  flyTick(keys, dt, fast = false) {
+    if (!keys || keys.size === 0) return false;
+    let x = 0, z = 0, y = 0;
+    if (keys.has('w')) z -= 1;
+    if (keys.has('s')) z += 1;
+    if (keys.has('a')) x -= 1;
+    if (keys.has('d')) x += 1;
+    if (keys.has('q')) y -= 1;
+    if (keys.has('e')) y += 1;
+    if (!x && !z && !y) return false;
+    // normalise the ground vector so diagonals are not ~1.41x faster
+    if (x && z) { const k = Math.SQRT1_2; x *= k; z *= k; }
+    const v = FLY_SPEED * (fast ? FLY_BOOST : 1) * Math.min(dt, 0.05);
+    if (x || z) this.panBy(x * v, z * v);
+    if (y) this.liftBy(y * v);
+    return true;
   },
 
   /** Toggle drag-to-pan on the left mouse button (rotate moves to the right). */

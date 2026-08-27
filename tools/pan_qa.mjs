@@ -366,6 +366,129 @@ await p.waitForTimeout(300);
 check('Escape disarms drag-to-pan',
   await p.evaluate(() => !window.__scene.panMode));
 
+// ------------------------------------------- 8b. WASD/QE creative-mode flight
+// Two traps burned an earlier measurement of this, so both are pinned here:
+//   1. Long runs saturate against the domain clamp, after which every direction
+//      reports the same distance and every ratio silently reads ~1. N is kept
+//      small and `clampFree` asserts the clamp never engaged.
+//   2. Restoring only `controls.target` between cases leaves the camera where
+//      the last case pushed it, so `d` — and therefore the zoom-scaled `span` —
+//      differs per case. Both target AND camera are restored, which is what
+//      turns the ratios from ~0.92/2.51 into exact 1.0/2.6.
+// dt is passed explicitly so nothing depends on frame timing under software GL.
+console.log('\n=== WASD/QE flight · always live, direction, normalisation, sprint ===');
+const fly = await p.evaluate(() => {
+  const S = window.__scene;
+  const T = S.controls.target, C = S.camera.position;
+  const t0 = T.clone(), c0 = C.clone();
+  const run = (keys, n = 2, fast = false) => {
+    T.copy(t0); C.copy(c0);
+    const a = T.clone(), cy = C.y, set = new Set(keys);
+    for (let i = 0; i < n; i++) S.flyTick(set, 0.02, fast);
+    return { d: Math.hypot(T.x - a.x, T.z - a.z),
+             x: T.x - a.x, z: T.z - a.z, dy: C.y - cy };
+  };
+  const o = { W: run(['w']), S_: run(['s']), A_: run(['a']), D: run(['d']),
+              WD: run(['w', 'd']), WA: run(['w', 'a']), SD: run(['s', 'd']),
+              Q: run(['q']), E: run(['e']), boost: run(['w'], 2, true),
+              none: run([]) };
+  o.clampFree = Math.max(...Object.values(o).filter(v => v && v.d !== undefined)
+    .map(v => Math.hypot(v.x, v.z))) < 20;
+  T.copy(t0); C.copy(c0);
+  return o;
+});
+check('flight never hit the domain clamp during measurement', fly.clampFree);
+check('W and S move in opposite senses', fly.W.z * fly.S_.z < 0,
+  `dz ${fly.W.z.toFixed(2)} vs ${fly.S_.z.toFixed(2)}`);
+check('A and D move in opposite senses', fly.A_.x * fly.D.x < 0,
+  `dx ${fly.A_.x.toFixed(2)} vs ${fly.D.x.toFixed(2)}`);
+check('W and D are perpendicular (screen-relative basis)',
+  Math.abs(fly.W.x * fly.D.x + fly.W.z * fly.D.z) < 0.01 * fly.W.d * fly.D.d,
+  `dot ${(fly.W.x * fly.D.x + fly.W.z * fly.D.z).toFixed(4)}`);
+check('all four ground keys travel the same distance',
+  [fly.S_, fly.A_, fly.D].every(v => Math.abs(v.d / fly.W.d - 1) < 0.02),
+  `${[fly.W, fly.S_, fly.A_, fly.D].map(v => v.d.toFixed(3)).join(' / ')}`);
+for (const [name, v] of [['W+D', fly.WD], ['W+A', fly.WA], ['S+D', fly.SD]])
+  check(`diagonal ${name} is normalised (not 1.41x faster)`,
+    Math.abs(v.d / fly.W.d - 1) < 0.02, `ratio ${(v.d / fly.W.d).toFixed(4)}`);
+check('Q lowers and E lifts the camera', fly.Q.dy < 0 && fly.E.dy > 0,
+  `dy ${fly.Q.dy.toFixed(2)} / ${fly.E.dy.toFixed(2)}`);
+check('SHIFT sprints at the boost factor',
+  Math.abs(fly.boost.d / fly.W.d - 2.6) < 0.05,
+  `ratio ${(fly.boost.d / fly.W.d).toFixed(4)}`);
+check('no keys held means no movement', fly.none.d === 0 && fly.none.dy === 0);
+
+// Flight is no longer gated, so the contract flipped: WASD must move the camera
+// with NO mode armed, 'A' must NOT toggle anomaly any more, and anomaly must
+// still be reachable on its new key.
+await p.evaluate(() => {
+  const A = window.VARUNA.actions;
+  if (window.__scene.panMode) A.togglePanDrag(false);   // explicitly disarmed
+  document.activeElement?.blur();
+});
+await p.waitForTimeout(120);
+const liveBefore = await p.evaluate(() => window.__scene.controls.target.length());
+const anomBefore = await p.evaluate(() => window.VARUNA.state.anomaly);
+await p.keyboard.down('w');
+await p.waitForTimeout(450);
+await p.keyboard.up('w');
+await p.waitForTimeout(200);
+const liveAfter = await p.evaluate(() => window.__scene.controls.target.length());
+check('WASD moves with no mode armed', Math.abs(liveAfter - liveBefore) > 0.05,
+  `|target| ${liveBefore.toFixed(2)} → ${liveAfter.toFixed(2)}`);
+await p.keyboard.press('a');
+await p.waitForTimeout(200);
+check('“A” no longer toggles anomaly (it strafes)',
+  await p.evaluate(a => window.VARUNA.state.anomaly === a, anomBefore),
+  `anomaly still ${anomBefore}`);
+// anomaly moved to 'N' and must still be reachable
+await p.keyboard.press('n');
+await p.waitForTimeout(250);
+const anomN = await p.evaluate(() => window.VARUNA.state.anomaly);
+check('“N” toggles anomaly instead', anomN !== anomBefore,
+  `anomaly ${anomBefore} → ${anomN}`);
+await p.keyboard.press('n');                       // restore
+await p.waitForTimeout(200);
+// Typing in the search box must not fly the camera, or search is unusable.
+const typeBefore = await p.evaluate(() => window.__scene.controls.target.length());
+await p.evaluate(() => document.getElementById('search-box')?.focus());
+await p.keyboard.type('wasd');
+await p.waitForTimeout(350);
+const typeAfter = await p.evaluate(() => window.__scene.controls.target.length());
+const typedText = await p.evaluate(() => document.getElementById('search-box')?.value || '');
+check('typing WASD in the search box does not fly the camera',
+  Math.abs(typeAfter - typeBefore) < 0.05, `|target| held at ${typeBefore.toFixed(2)}`);
+check('the search box actually receives the letters', typedText.includes('wasd'),
+  `value "${typedText}"`);
+await p.evaluate(() => {
+  const s = document.getElementById('search-box');
+  if (s) { s.value = ''; s.blur(); }
+});
+// Ctrl/Cmd combos must reach the browser rather than being eaten by flight.
+const comboBefore = await p.evaluate(() => window.__scene.controls.target.length());
+await p.keyboard.press('Control+a');
+await p.waitForTimeout(250);
+check('Ctrl+A does not fly the camera',
+  Math.abs(await p.evaluate(() => window.__scene.controls.target.length()) - comboBefore) < 0.05,
+  'modifier combos left to the browser');
+// Ctrl+A really did select the page (~1250 chars), and dragging over a live
+// text selection makes the browser run a selection-drag instead of delivering
+// pointermove to the canvas — which silently weakened the drag tests below
+// (pan 6.29 -> 0.96, orbit 32.5deg -> 4.9deg). Clear it before moving on.
+await p.evaluate(() => window.getSelection()?.removeAllRanges());
+// A key held while focus is lost must not leave the view drifting forever.
+await p.keyboard.down('w');
+await p.waitForTimeout(120);
+await p.evaluate(() => dispatchEvent(new Event('blur')));
+await p.keyboard.up('w');
+await p.waitForTimeout(400);
+const drift0 = await p.evaluate(() => window.__scene.controls.target.length());
+await p.waitForTimeout(500);
+const drift1 = await p.evaluate(() => window.__scene.controls.target.length());
+check('losing focus clears held keys (no runaway drift)',
+  Math.abs(drift1 - drift0) < 0.05,
+  `|target| ${drift0.toFixed(3)} → ${drift1.toFixed(3)}`);
+
 // ------------------------------------------------ 9. real mouse drag pans/orbits
 // This is now the primary interaction, so it is tested with an actual drag
 // rather than through the API: press, move, release on the canvas.

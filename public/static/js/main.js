@@ -39,6 +39,14 @@ const state = {
 // zoom; 0.18 is large enough to make progress, small enough to stay orienting.
 const PAN_STEP = 0.18;
 
+// Held Shift sprints, like creative-mode flight. Tracked here rather than read
+// off a keydown event because flight is driven per frame, and Shift may be held
+// down without generating further key events.
+let flyBoost = false;
+addEventListener('keydown', e => { if (e.key === 'Shift') flyBoost = true; });
+addEventListener('keyup', e => { if (e.key === 'Shift') flyBoost = false; });
+addEventListener('blur', () => { flyBoost = false; });
+
 const fmtLonLat = (lon, lat) =>
   `${Math.abs(lat).toFixed(1)}°${lat >= 0 ? 'N' : 'S'} ${Math.abs(lon).toFixed(1)}°${lon >= 0 ? 'E' : 'W'}`;
 
@@ -280,6 +288,8 @@ const actions = {
   togglePanDrag(force) {
     const on = force === undefined ? !Scene.panMode : !!force;
     Scene.setPanMode(on);
+    // WASD flight is independent of this toggle and always live, so nothing
+    // here touches it — this switch only remaps the mouse buttons.
     document.getElementById('gl').classList.toggle('pan-cursor', on);
     // The corner button IS the switch, so it carries the pressed state.
     const b = document.getElementById('pan-btn');
@@ -287,7 +297,9 @@ const actions = {
       b.classList.toggle('active', on);
       b.setAttribute('aria-pressed', on ? 'true' : 'false');
     }
-    toast(on ? 'Drag to pan — left button moves the map'
+    // Says only what this switch does. WASD is always on, so promising "fly
+    // mode" here would imply the keys had just been enabled by the click.
+    toast(on ? 'Drag to pan — right button orbits'
              : 'Drag to orbit — right button pans',
       on ? 'fa-hand' : 'fa-rotate');
     return on;
@@ -471,6 +483,13 @@ function animate() {
       const v = VARIABLES[VAR_INDEX[state.varId]];
       UI.$('iso-val').textContent = `${v.fmt(state.isoValue)} ${v.unit} · ${(tris / 1000).toFixed(1)}k tris`;
     }
+  }
+
+  // WASD/QE flight, applied BEFORE Scene.update so the controls settle the new
+  // camera position in the same frame the keys were read — running it after
+  // would show the movement one frame late.
+  if (actions.flyKeys) {
+    Scene.flyTick(actions.flyKeys, dt, flyBoost);
   }
 
   Particles.update(dt, elapsed);
