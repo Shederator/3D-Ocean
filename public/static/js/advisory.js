@@ -104,9 +104,8 @@ export const Advisory = {
     // no-op, so the interval can never spam.
     setInterval(() => this.checkLiveAlert(), 10 * 60e3);
     setTimeout(() => this.checkLiveAlert(), 12000);
-    // Instant-welcome poll: the server greets any FRESH "/start" it sees when
-    // it polls Telegram, so ping /status every 60 s while the app is open —
-    // new subscribers get their welcome within a minute of pressing START.
+    // Subscription poll: include the current live bulletin with every status
+    // check. A fresh /start receives this report directly as its first message.
     setInterval(() => this._tgFetchStatus(true).catch(() => {}), 60e3);
   },
 
@@ -264,19 +263,23 @@ export const Advisory = {
 
     const li = a => a.map(t => `• ${t}`).join('\n');
     const text =
-`🌊 <b>VARUNA OCEAN ALERT</b>  ${STATUS[0]} <b>${STATUS[1]}</b>
-📅 ${when[0].toUpperCase() + when.slice(1)}
+`🌊 <b>VARUNA LIVE OCEAN REPORT</b>
+<code>${fmtPentad(idx).toUpperCase()} • INDIAN OCEAN</code>
 
-⚠️ <b>HAZARD ASSESSMENT</b>
+${STATUS[0]} <b>${STATUS[1]}</b>
+━━━━━━━━━━━━━━━━━━
+
+⚠️ <b>HAZARDS</b>
 ${li(hazardL)}
 
 🛟 <b>SEARCH &amp; RESCUE</b>
 ${li(sarL)}
 
-🎣 <b>FISHERY ADVISORY</b>
+🎣 <b>FISHING</b>
 ${li(fishL)}
 
-<i>Automated bulletin from VARUNA (Indian Ocean digital twin). Each update is sent only once — no repeats.</i>`;
+━━━━━━━━━━━━━━━━━━
+<i>Live guidance from VARUNA • Next message only when conditions change</i>`;
 
     // Dedupe key = pentad + a signature of what the bulletin actually says.
     let h = 0;
@@ -299,7 +302,11 @@ ${li(fishL)}
   async _tgFetchStatus(force = false) {
     if (!force && this._tgStatus && performance.now() - this._tgAt < 60e3) return this._tgStatus;
     try {
-      const r = await fetch('/api/telegram/status');
+      const live = this.state ? this.buildBulletin(TIME.nowIndex).text : '';
+      const r = await fetch('/api/telegram/status', {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ live_report: live })
+      });
       this._tgStatus = await r.json();
     } catch { this._tgStatus = { configured: false, chats: [] }; }
     this._tgAt = performance.now();
