@@ -482,14 +482,39 @@ async function tgAPI(token: string, method: string, body?: any) {
   return r.json() as Promise<any>
 }
 
+// Instant welcome for brand-new subscribers: any FRESH "/start" seen in the
+// update backlog gets an immediate friendly greeting. Greeted ids are cached
+// per Worker isolate; the freshness window stops old backlog re-greets.
+const tgGreeted = new Set<number>()
+const TG_WELCOME =
+  '\u{1F30A} <b>Welcome to VARUNA Ocean Alerts!</b>\n\n' +
+  "You're now subscribed. You'll receive:\n" +
+  '\u2022 Hazard assessments\n' +
+  '\u2022 Search-and-rescue support notes\n' +
+  '\u2022 Fishery advisories\n\n' +
+  "Every alert describes <b>today's real ocean conditions</b> in plain language, " +
+  'and is sent only when something new matters \u2014 no spam. Stay safe! \u{1F64F}'
+
 async function tgDiscoverChats(token: string): Promise<{ id: number, name: string }[]> {
   const upd = await tgAPI(token, 'getUpdates')
   const chats = new Map<number, string>()
+  const welcomes: Promise<any>[] = []
+  const nowS = Date.now() / 1000
   if (upd.ok) for (const u of upd.result) {
     const ch = u.message?.chat || u.my_chat_member?.chat || u.channel_post?.chat
     if (ch && (u.my_chat_member ? u.my_chat_member.new_chat_member?.status !== 'kicked' : true))
       chats.set(ch.id, ch.title || [ch.first_name, ch.last_name].filter(Boolean).join(' ') || ch.username || String(ch.id))
+    // fresh /start (last 15 min) from a chat we haven't greeted yet → instant welcome
+    const m = u.message
+    if (m?.chat && typeof m.text === 'string' && m.text.trim().toLowerCase().startsWith('/start') &&
+        nowS - (m.date || 0) < 15 * 60 && !tgGreeted.has(m.chat.id)) {
+      tgGreeted.add(m.chat.id)
+      welcomes.push(tgAPI(token, 'sendMessage', {
+        chat_id: m.chat.id, text: TG_WELCOME, parse_mode: 'HTML', disable_web_page_preview: true
+      }).catch(() => null))
+    }
   }
+  if (welcomes.length) await Promise.all(welcomes)
   return [...chats].map(([id, name]) => ({ id, name }))
 }
 

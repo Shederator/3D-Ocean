@@ -104,6 +104,10 @@ export const Advisory = {
     // no-op, so the interval can never spam.
     setInterval(() => this.checkLiveAlert(), 10 * 60e3);
     setTimeout(() => this.checkLiveAlert(), 12000);
+    // Instant-welcome poll: the server greets any FRESH "/start" it sees when
+    // it polls Telegram, so ping /status every 60 s while the app is open —
+    // new subscribers get their welcome within a minute of pressing START.
+    setInterval(() => this._tgFetchStatus(true).catch(() => {}), 60e3);
   },
 
   // ------------------------------------------------------- advisories engine
