@@ -50,6 +50,7 @@ A Hono sub-app (`src/api.ts`) serves the **same analytic model** used by the fro
 | `GET /api/hazards/tracks` | real IBTrACS NI-basin best tracks | IBTrACS v04r01 / IMD RSMC |
 | `GET /api/hazards/tchp` | 60×47 TCHP grid | derived from T(z) fields |
 | `GET /api/telegram/status` | bot health + discovered subscriber chats (token stays server-side) | Telegram Bot API |
+| `POST /api/telegram/status` | bot health + subscriber discovery; accepts the current `live_report` so a fresh `/start` receives the live bulletin as its first message | Telegram Bot API |
 | `POST /api/telegram/notify` | relay one bulletin to every subscribed chat (client enforces once-only policy) | Telegram Bot API |
 | `GET /api/live/observations` | slim live Argo fleet index (complete fleet, 30-day window) | Ifremer GDAC ERDDAP, edge-cached |
 | `GET /api/live/profile/:wmo` | latest full binned profile of one float | Ifremer GDAC ERDDAP, edge-cached |
@@ -99,7 +100,7 @@ All time windows are **relative to the wall clock** (`days_ago(n)`) — nothing 
 3. Drag the **depth navigator** to dive 2 m → 5 500 m; press **play** on the timeline for the annual animation.
 4. **Analysis tools** (left rail, or keys `P`/`T`/`R`): click the ocean to probe a point, draw a transect, or box a region — each opens a right-side panel with charts, statistics and CSV export.
 5. **Hazards** (topbar chip, or key `H`): a prognostic prediction console — at whatever timestamp the timeline sits, the engine computes the calibrated formation probability from the real ocean state and, when conditions support it, seeds its own predicted system with a +120 h track, intensity, cone, landfall and surge estimate (clearly labelled *model-generated* — no historical storm is replayed); open “Model verification” for the full track + genesis backtest tables.
-6. **Advisories** (topbar chip beside Hazards, or key `B`): plain-language advisories for the selected timestamp on screen, plus the Telegram relay — to receive alerts, open Telegram, search **@varuna1_bot** and press **START**. Telegram alerts are **always pinned to today's live conditions** no matter what date you are exploring on the timeline (auto: one daily digest + one message per new live warning, delivered once; or press "Send today's live bulletin now").
+6. **Advisories** (topbar chip beside Hazards, or key `B`): plain-language advisories for the selected timestamp on screen, plus the Telegram relay — to receive alerts, open Telegram, search **@varuna1_bot** and press **START**. A new subscriber receives the current live ocean report directly instead of a generic welcome. Telegram alerts are **always pinned to today's live conditions** no matter what date you are exploring on the timeline (auto: one daily digest + one message per new live warning, delivered once; or press "Send today's live bulletin now").
 7. Click any **Argo float / glider / mooring / CTD cast** for its profile chart and model comparison — Argo floats transparently pull their newest cycle from the live GDAC feed on click.
 8. Watch for the **fleet-synced toast** shortly after load — the app reconciles the shipped snapshot with the live feed in the background every 15 minutes.
 9. Orbit / zoom freely — the diorama block shows the bathymetric cross-section on its walls.
@@ -143,7 +144,12 @@ node tools/playback_qa.mjs
 - **Platform**: Cloudflare Pages (Worker serves the REST API, no bindings needed)
 - **Status**: ✅ Active in sandbox
 - **Tech Stack**: Hono + TypeScript + Three.js + TailwindCSS-free custom dark UI
-- **Last Updated**: 2026-08-27 (Telegram alerts now pinned to the LIVE "now" pentad — fully decoupled from timeline exploration; 10-min live watchdog, once-only delivery, server-side token via @varuna1_bot)
+- **Last Updated**: 2026-08-27 (new Telegram subscribers now receive the current live report directly; alert formatting and Hazards/Analytics panels simplified for faster operational scanning)
+
+## Current limitations and next steps
+- Telegram subscriber discovery uses Bot API polling while the VARUNA app is active; production should move `/start` handling to a Telegram webhook or scheduled Worker for always-on delivery.
+- Add automated Telegram API contract tests with a mocked Bot API before changing message delivery logic.
+- Continue usability testing of the compact Hazards and Analytics panels on small tablets.
 
 ## Movement history & hydration guarantees (latest)
 - **Every Argo float ships with drift trajectory** (≥2 GPS fixes; 96% have 20+). Root causes fixed:

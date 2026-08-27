@@ -96,10 +96,10 @@ export const Analysis = {
     if (this.mode) {
       canvas.classList.add('analysis-cursor');
       hint.textContent = this.mode === 'point'
-        ? 'Click any ocean point to interrogate the water column.'
+        ? 'Click an ocean point.'
         : this.mode === 'transect'
-          ? 'Click start point A, then end point B, anywhere in the ocean.'
-          : 'Click two opposite corners of the region box.';
+          ? 'Click start, then end.'
+          : 'Click two opposite corners.';
       hint.classList.add('on');
       toast(this.mode === 'point' ? 'Point analysis armed — click the ocean'
         : this.mode === 'transect' ? 'Transect tool armed — click A, then B'
@@ -258,7 +258,7 @@ export const Analysis = {
     document.getElementById('inspector').classList.remove('open');
     document.getElementById('hazard-panel')?.classList.remove('open');
     const p = document.getElementById('analysis-panel');
-    document.getElementById('ana-title').textContent = title;
+    document.getElementById('ana-title').innerHTML = `<i class="fa-solid fa-chart-line"></i> ${title}`;
     p.classList.add('open');
     return document.getElementById('ana-body');
   },
@@ -303,16 +303,16 @@ export const Analysis = {
       return `<tr><td>${vv.name}</td><td>${vv.fmt(val)} ${vv.unit}</td></tr>`;
     }).join('');
 
-    const body = this.openPanel('Point analysis');
+    const body = this.openPanel('Point insights');
     body.innerHTML = `
       <div class="insp-kv">
         <div class="kv"><div class="k">Position</div><div class="v">${fmtLL(lon, lat)}</div></div>
         <div class="kv"><div class="k">Seafloor</div><div class="v">${Math.round(floor).toLocaleString()} <small>m</small></div></div>
       </div>
       <div class="stat-strip">
-        <div class="stat-cell"><div class="sv">${mld}<small>m</small></div><div class="sk">MLD</div></div>
+        <div class="stat-cell"><div class="sv">${mld}<small>m</small></div><div class="sk">Mixed layer</div></div>
         <div class="stat-cell"><div class="sv">${tcd}<small>m</small></div><div class="sk">Thermocline</div></div>
-        <div class="stat-cell"><div class="sv">${tchp.toFixed(0)}<small>kJ/cm²</small></div><div class="sk">TCHP</div></div>
+        <div class="stat-cell"><div class="sv">${tchp.toFixed(0)}<small>kJ/cm²</small></div><div class="sk">Ocean heat</div></div>
       </div>
       <div class="chart-block">
         <div class="chart-title">${v.short} profile — full column <span class="lgd"><span><i style="background:${v.color}"></i>model</span></span></div>
@@ -330,8 +330,7 @@ export const Analysis = {
         <button class="mini-btn" id="ana-exp-prof"><i class="fa-solid fa-download"></i> Profile CSV</button>
         <button class="mini-btn" id="ana-exp-series"><i class="fa-solid fa-download"></i> Series CSV</button>
         <button class="mini-btn" id="ana-exp-ppng"><i class="fa-solid fa-image"></i> PNG</button>
-      </div>
-      <div class="note-box"><i class="fa-solid fa-crosshairs"></i>In production this query hits the <b>OPeNDAP point-extraction endpoint</b> (<code>/api/point?lon&lat&var</code>) against the NetCDF archive — same response schema.</div>`;
+      </div>`;
 
     requestAnimationFrame(() => {
       drawProfile(document.getElementById('ana-prof'),
@@ -387,7 +386,7 @@ export const Analysis = {
     }
     dmax = Math.min(3000, Math.ceil(dmax / 250) * 250);
 
-    const body = this.openPanel('Transect / vertical section');
+    const body = this.openPanel('Transect');
     body.innerHTML = `
       <div class="insp-kv">
         <div class="kv"><div class="k">A → B</div><div class="v" style="font-size:10.5px">${fmtLL(A[0], A[1])} → ${fmtLL(B[0], B[1])}</div></div>
@@ -407,11 +406,10 @@ export const Analysis = {
         <canvas class="chart-canvas" id="ana-floor"></canvas>
       </div>
       <div class="ana-actions">
-        <button class="mini-btn" id="ana-exp-sec"><i class="fa-solid fa-download"></i> Section CSV</button>
+        <button class="mini-btn" id="ana-exp-sec"><i class="fa-solid fa-download"></i> CSV</button>
         <button class="mini-btn" id="ana-exp-png"><i class="fa-solid fa-image"></i> PNG</button>
-        <button class="mini-btn" id="ana-swap"><i class="fa-solid fa-right-left"></i> Swap A↔B</button>
-      </div>
-      <div class="note-box"><i class="fa-solid fa-scissors"></i>The 3D curtain in the scene follows this exact line. Section grids map to a <b>WCS <code>GetCoverage</code> trajectory subset</b> in the production backend.</div>`;
+        <button class="mini-btn" id="ana-swap"><i class="fa-solid fa-right-left"></i> Swap</button>
+      </div>`;
 
     const bd = (lon, lat) => Bathy.at(lon, lat);
     requestAnimationFrame(() => {
@@ -521,7 +519,7 @@ export const Analysis = {
     }
 
     const sgn = x => (state.anomaly && x > 0 ? '+' : '') + v.fmt(x);
-    const body = this.openPanel('Area statistics');
+    const body = this.openPanel('Area summary');
     body.innerHTML = `
       <div class="insp-kv">
         <div class="kv"><div class="k">Region</div><div class="v" style="font-size:10.5px">${fmtLL(lon0, lat0)} → ${fmtLL(lon1, lat1)}</div></div>
@@ -554,8 +552,7 @@ export const Analysis = {
         <button class="mini-btn" id="ana-exp-area"><i class="fa-solid fa-download"></i> Grid CSV</button>
         <button class="mini-btn" id="ana-exp-cyc"><i class="fa-solid fa-download"></i> Annual CSV</button>
         <button class="mini-btn" id="ana-exp-apng"><i class="fa-solid fa-image"></i> PNG</button>
-      </div>
-      <div class="note-box"><i class="fa-solid fa-vector-square"></i>Regional aggregates map to a <b>WCS bounding-box <code>GetCoverage</code></b> + server-side reduction in the production backend.</div>`;
+      </div>`;
 
     requestAnimationFrame(() => {
       drawHistogram(document.getElementById('ana-hist'), samples, { color: v.color, fmt: v.fmt });
