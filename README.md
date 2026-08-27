@@ -175,8 +175,16 @@ node tools/playback_qa.mjs
   `DecompressionStream`; boot fetches bathymetry, atlases and fleet in parallel.
 - **Cloudflare Workers wall-clock fix**: Workers freeze `Date.now()` during module init (all API
   timestamps showed 1970) — a `refreshTimeNow()` middleware recomputes the time axis per request.
-- `tools/playback_qa.mjs` headless QA: **17/17 checks pass** — 60/60 sampled argo markers moved between
+- **Currents layers verified end-to-end**: streamlines (RK2 integration), flow particles and dart
+  vectors all sample the *same* `currentF()` → real GODAS u/v atlas at the playback time
+  (`Particles.setTime(tn)` marks them dirty → throttled rebuild). GPU speed texture matches the JS
+  atlas to 7×10⁻⁹. The field reproduces the real **Somali Jet monsoon reversal** (52.5°E 8°N 10 m:
+  Jan u=−0.09 → Jul u=+0.41 m/s). In the outlook these layers correctly keep showing the real
+  seasonal climatology of that calendar month (badged OUTLOOK) — currents are a gridded *field*,
+  not a platform, so seasonal expectation is the honest representation there.
+- `tools/playback_qa.mjs` headless QA: **22/22 checks pass** — 60/60 sampled argo markers moved between
   past pentads 10↔60, **0/60 moved between future pentads** (all flagged `held=future`), glider
   tracked its real mission (90.0°E,4.7°S → 84.7°E,0.0°S) and held at its newest fix in the outlook,
-  mooring profile switched 2026-01→2026-07, all variables real + seasonal + finite anomaly,
+  mooring profile switched 2026-01→2026-07, streamlines rebuilt at playback time with the real
+  Somali-Jet reversal, particles advected 20/20, all variables real + seasonal + finite anomaly,
   inspector followed playback, zero JS errors.

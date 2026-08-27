@@ -88,6 +88,54 @@ const r = await page.evaluate(async () => {
       `Jan→${pJan?.label} Jul→${pJul?.label}`);
   }
 
+  // 3c) CURRENTS layers — streamlines / vectors / particles all integrate the
+  // SAME real GODAS field at the playback time, and rebuild when time changes.
+  try {
+    const pm = await import('/static/js/particles.js');
+    const P = pm.Particles;
+    actions.setVariable('speed');
+    actions.setLayer('streamlines', true);
+    actions.setLayer('vectors', true);
+    const waitRebuild = () => new Promise(res => {
+      const t0 = performance.now();
+      const tick = () => (!P._streamDirty && !P._vecDirty) || performance.now() - t0 > 8000 ? res() : requestAnimationFrame(tick);
+      tick();
+    });
+    actions.setTimeIndex(8);            // Feb (NE monsoon)
+    await waitRebuild();
+    const posA = P.streamMesh.geometry.getAttribute('position').array.slice(0, 3000);
+    const tnA = P.tn;
+    actions.setTimeIndex(40);           // mid-Jul (SW monsoon)
+    await waitRebuild();
+    const posB = P.streamMesh.geometry.getAttribute('position').array.slice(0, 3000);
+    const tnB = P.tn;
+    let sdiff = 0;
+    for (let i = 0; i < Math.min(posA.length, posB.length); i++)
+      if (Math.abs(posA[i] - posB[i]) > 1e-4) sdiff++;
+    ok('streamlines rebuild at playback time', tnA !== tnB && sdiff > 500,
+      `tn ${tnA.toFixed(3)}→${tnB.toFixed(3)}, ${sdiff}/3000 coords changed`);
+    // the field they integrate shows the real Somali Jet monsoon reversal
+    const [uJan] = om.currentF(52.5, 8, 10, om.tNorm(3));
+    const [uJul] = om.currentF(52.5, 8, 10, om.tNorm(40));
+    ok('streamline field = real GODAS (Somali Jet reversal)', uJan < 0 && uJul > 0.2,
+      `Jan u=${uJan.toFixed(3)} → Jul u=${uJul.toFixed(3)} m/s`);
+    // outlook: tn keeps advancing (seasonal climatology, badged OUTLOOK by UI)
+    actions.setTimeIndex(Math.min(72, om.TIME.nowIndex + 10));
+    await waitRebuild();
+    ok('streamlines outlook = climatology tn', Math.abs(P.tn - om.tNorm(state.timeIdx)) < 1e-9,
+      `P.tn=${P.tn.toFixed(3)} at outlook pentad ${state.timeIdx}`);
+    ok('vector glyphs present', P.vecMesh.count > 50, `${P.vecMesh.count} darts`);
+    // particles advect in the same field
+    const p0 = P.pos.slice(0, 40);
+    P.updateParticles(0.5);
+    let movedP = 0;
+    for (let k = 0; k < 20; k++)
+      if (Math.abs(P.pos[k * 2] - p0[k * 2]) + Math.abs(P.pos[k * 2 + 1] - p0[k * 2 + 1]) > 1e-6) movedP++;
+    ok('particles advected by real currents', movedP >= 18, `${movedP}/20 moved`);
+    actions.setLayer('streamlines', false);
+    actions.setLayer('vectors', false);
+  } catch (e) { ok('currents layers playback', false, e.message); }
+
   // 4) all variables + anomaly give real, physically sane values at t
   const probes = [];
   for (const [id, lo, hi] of [['temp', -5, 36], ['sal', 24, 43], ['speed', 0, 4], ['chl', 0, 40], ['oxy', 0, 400]]) {
