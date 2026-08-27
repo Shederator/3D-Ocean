@@ -87,7 +87,7 @@ export const Hazard = {
   systems: [],                // engine-predicted systems at current pentad
   visible: { tracks: false, cone: true, tchp: false, ogp: false },
   _spinStatic: [], _spinLive: [],
-  _livePentad: -1, _panelAt: 0, _badgePentad: -1,
+  _livePentad: -1, _sysPentad: -1, _panelAt: 0, _badgePentad: -1,
 
   async init(state, actions) {
     this.state = state;
@@ -159,6 +159,7 @@ export const Hazard = {
     this.coneGroup = null;
 
     this.systems = prognosticSystemsAt(idx, backtestConeRadii());
+    this._sysPentad = idx;
 
     const g = new THREE.Group();
     this.liveGroup = g;
@@ -433,108 +434,24 @@ export const Hazard = {
     const idx = this.state ? this.state.timeIdx : 0;
     if (idx === this._badgePentad) return;
     this._badgePentad = idx;
-    const n = this.computeAdvisories().filter(a => a.level === 'severe' || a.level === 'warn').length;
+    // badge = number of engine-predicted systems at the selected timestamp
+    const n = this._systemsFor(idx).length;
     b.textContent = n;
     b.style.display = n ? '' : 'none';
   },
 
   _systemsFor(idx) {
-    if (idx !== this._livePentad || !this.systems) {
+    // Cache keyed on its OWN pentad marker (_sysPentad), not _livePentad:
+    // the Advisories tab asks for arbitrary pentads (e.g. the daily digest
+    // uses "now" while the timeline sits elsewhere), and reusing the 3D
+    // rebuild marker here let one caller poison the other's systems.
+    if (idx !== this._sysPentad || !this.systems) {
       this.systems = prognosticSystemsAt(idx, backtestConeRadii());
+      this._sysPentad = idx;
     }
     return this.systems;
   },
 
-  // ------------------------------------------------------- advisories engine
-  computeAdvisories() {
-    const idx = this.state ? this.state.timeIdx : 0;
-    const out = [];
-    const env = envIndices(idx);
-    const systems = this._systemsFor(idx);
-
-    // 1 · predicted systems
-    for (const sys of systems) {
-      const pkCat = imdCat(sys.peak.wind_kt);
-      const s = sys.surge;
-      out.push({
-        level: sys.levelInfo.level >= 3 || (sys.peak.wind_kt >= 64 && sys.levelInfo.level >= 2) ? 'severe'
-             : sys.levelInfo.level >= 2 ? 'warn' : 'watch',
-        icon: 'fa-hurricane',
-        title: `${sys.basinName} — formation probability ${sys.probPct}% (${sys.levelInfo.word})`,
-        body: `Engine seeds a system at <b>${fmtLL(sys.seed.lon, sys.seed.lat)}</b> where genesis potential peaks (OGP ${sys.seed.ogp}, SST ${sys.seed.sst} °C, TCHP ${sys.seed.tchp} kJ/cm²). If it forms, the model track reaches <b>${pkCat.abbr} · ${Math.round(sys.peak.wind_kt)} kt at +${sys.peak.tau_h} h</b>${s ? `, landfall near <b>${fmtLL(s.landfall.lon, s.landfall.lat)}</b> at +${s.landfall.tau_h} h with <b>~${s.surgeM} m surge</b> and ${s.seasM} m seas` : ', no landfall inside +120 h'}. Probability calibrated on 30 yr of real formations; cone sized from backtested track errors.`,
-        action: s && s.surgeM >= 2
-          ? `Pre-position response near ${fmtLL(s.landfall.lon, s.landfall.lat)}; fishing fleet advised back to port if the system consolidates.`
-          : sys.levelInfo.level >= 2 ? 'Genesis watch: monitor scatterometer passes and convective organisation.'
-          : 'Routine monitoring of the flagged formation zone.'
-      });
-    }
-    if (!systems.length) {
-      const bs = basinOutlook(idx);
-      const hi = bs.reduce((a, b) => (b.prob > a.prob ? b : a), bs[0]);
-      out.push({
-        level: 'info', icon: 'fa-hurricane',
-        title: `No cyclogenesis expected — formation probability ${Math.round(hi.prob * 100)}% (${hi.word})`,
-        body: `The calibrated formation probability is below the alert threshold in both basins at this pentad (Bay of Bengal ${bs.find(b => b.id === 'bob').probPct}%, Arabian Sea ${bs.find(b => b.id === 'as').probPct}%). The ocean state ${hi.peak > 0.3 ? 'could support development if atmospheric triggers appear' : 'does not favour development'}.`,
-        action: 'Routine monitoring.'
-      });
-    }
-
-    // 2 · marine heatwave
-    out.push({
-      level: env.mhw.level >= 3 ? 'warn' : env.mhw.level >= 2 ? 'watch' : 'info',
-      icon: 'fa-temperature-arrow-up',
-      title: `Marine heatwave screening — ${env.mhw.pct}% of domain > +1 °C`,
-      body: env.mhw.loc
-        ? `Strongest surface warm anomaly <b>+${env.mhw.max.toFixed(1)} °C</b> near <b>${fmtLL(env.mhw.loc[0], env.mhw.loc[1])}</b> (departure from the WOA23 annual mean at this pentad). ${env.mhw.max > 2 ? 'Category-II MHW conditions likely.' : 'Moderate anomaly range.'}`
-        : 'No significant warm anomalies at this timestamp.',
-      action: env.mhw.level >= 3 ? 'Issue MHW alert; fisheries and aquaculture advisories.' : 'No action required.'
-    });
-
-    // 3 · coral bleaching thermal stress
-    if (env.bleach.level >= 2) {
-      const w = env.bleach.worst;
-      out.push({
-        level: w.hotspot > 1 ? 'warn' : 'watch', icon: 'fa-disease',
-        title: `Coral thermal stress — HotSpot +${w.hotspot.toFixed(1)} °C at ${w.name}`,
-        body: `SST at <b>${w.name}</b> is ${w.hotspot > 0 ? 'above' : 'near'} the maximum monthly mean (NOAA HotSpot methodology). ${env.bleach.reefs.map(r => `${r.name}: ${r.hotspot >= 0 ? '+' : ''}${r.hotspot.toFixed(1)} °C`).join(' · ')}.`,
-        action: w.hotspot > 1 ? 'Bleaching Alert: reef monitoring dives; restrict reef tourism stressors.' : 'Bleaching Watch for the listed reef systems.'
-      });
-    }
-
-    // 4 · HAB / upwelling
-    if (env.hab.level >= 2 || env.upwelling.level >= 1) {
-      out.push({
-        level: env.hab.level >= 3 ? 'watch' : 'info', icon: 'fa-fish',
-        title: env.hab.level >= 2
-          ? `Bloom conditions — Kerala shelf chlorophyll ${env.hab.ratio.toFixed(1)}× annual mean`
-          : 'Active upwelling — Somali & west-coast PFZ favourable',
-        body: `Coastal SST depression <b>${env.upwelling.strength.toFixed(1)} °C</b> vs the open ocean; Kerala-shelf chlorophyll <b>${env.hab.chl.toFixed(2)} mg/m³</b> (${env.hab.ratio.toFixed(1)}× its annual mean). ${env.hab.level >= 3 ? 'Dense-bloom conditions — harmful-algal-bloom risk if dominated by <i>Noctiluca/Trichodesmium</i>.' : 'Productive potential fishing zones along the upwelling fronts.'}`,
-        action: env.hab.level >= 3 ? 'HAB watch: water sampling; advise aquaculture cages.' : 'PFZ advisories updated.'
-      });
-    }
-
-    // 5 · OMZ shoaling
-    if (env.omz.level >= 2) {
-      out.push({
-        level: env.omz.level >= 3 ? 'watch' : 'info', icon: 'fa-lungs',
-        title: `Arabian Sea OMZ — hypoxic layer top at ~${env.omz.topM} m`,
-        body: `Dissolved O₂ falls below 20 µmol/kg at <b>~${env.omz.topM} m</b> in the OMZ core (real WOA23 O₂ at this pentad; O₂ at 150 m = ${env.omz.o2_150} µmol/kg). Shoaling compresses pelagic habitat toward the surface.`,
-        action: 'Demersal fishery advisories; flag hypoxia risk for bottom-set gear.'
-      });
-    }
-
-    // 6 · monsoon seas
-    if (env.seas.monsoon) {
-      out.push({
-        level: 'watch', icon: 'fa-water',
-        title: 'SW-monsoon swell — rough seas, west coast of India',
-        body: 'Persistent monsoon winds over the western Arabian Sea drive <b>2.5–4 m significant wave heights</b> toward the Kerala–Karnataka coast. Swell-surge (kallakkadal-type) episodes possible.',
-        action: 'Small craft warned; beach advisories in effect for the SW coast.'
-      });
-    }
-
-    return out;
-  },
 
   // ------------------------------------------------------- panel
   renderPanel(refresh = false) {
@@ -550,10 +467,8 @@ export const Hazard = {
     const idx = this.state.timeIdx;
     const phase = stepPhase(idx);
     const systems = this._systemsFor(idx);
-    const adv = this.computeAdvisories();
     const env = envIndices(idx);
     const basins = basinOutlook(idx);
-    const LVL = { severe: ['SEVERE', '#c05138'], warn: ['WARNING', '#d98a6a'], watch: ['WATCH', '#d4bc5c'], info: ['ADVISORY', '#7fa8cc'] };
     const RISK = ['low', 'mod', 'high', 'sev'];
     const RISKW = ['LOW', 'MOD', 'HIGH', 'SEVERE'];
     const cycP = Math.max(...basins.map(b => b.prob), 0);
@@ -696,18 +611,6 @@ export const Hazard = {
         <button class="tog ${this.visible.tracks ? 'on' : ''}" data-hz="tracks"><span class="tog-swatch" style="--sw:#d98a6a"></span><span class="tog-name">Historical best tracks — training data</span><span class="tog-meta">${this.storms.length} storms '19–24</span></button>
       </div>
 
-      ${sec('fa-tower-broadcast', 'Advisories', 'generated at this timestamp')}
-      ${adv.map(a => `
-        <div class="hz-card lvl-${a.level}">
-          <div class="hz-card-head">
-            <i class="fa-solid ${a.icon}"></i>
-            <span class="hz-lvl" style="--lv:${LVL[a.level][1]}">${LVL[a.level][0]}</span>
-            <span class="hz-title">${a.title}</span>
-          </div>
-          <div class="hz-body-text">${a.body}</div>
-          <div class="hz-action"><i class="fa-solid fa-bullhorn"></i>${a.action}</div>
-        </div>`).join('')}
-
       ${sec('fa-vial-circle-check', 'Model verification', 'backtested against real events')}
       <details class="hz-details" ${this._btOpen ? 'open' : ''} id="hz-bt-details">
         <summary><i class="fa-solid fa-chevron-right hz-chev"></i> How good is this engine? Track, intensity &amp; genesis skill vs reality</summary>
@@ -753,7 +656,6 @@ export const Hazard = {
         riskDashboard: env,
         genesisOutlook: basins,
         predictedSystems: systems,
-        advisories: this.computeAdvisories().map(a => ({ ...a, body: a.body.replace(/<[^>]+>/g, '') })),
         verification: { track: bt, genesis: gbt }
       });
       toast('Hazard bulletin + verification JSON downloaded', 'fa-download');

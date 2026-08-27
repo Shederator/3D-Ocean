@@ -56,6 +56,7 @@ export function buildUI(state, actions) {
       <div id="tb-identity-right">
         <button class="meta-chip" id="btn-sources" title="Data sources"><i class="fa-solid fa-database"></i><span class="mc-v">Sources</span></button>
         <button class="meta-chip hz-chip" id="btn-hazard" title="Hazard & prediction console (H)"><i class="fa-solid fa-triangle-exclamation"></i><span class="mc-v">Hazards</span><span class="hz-badge" id="hz-badge">3</span></button>
+        <button class="meta-chip adv-chip" id="btn-advisory" title="Advisories & alerts (B)"><i class="fa-solid fa-tower-broadcast"></i><span class="mc-v">Advisories</span><span class="hz-badge" id="adv-badge">0</span></button>
         <button class="meta-chip" id="btn-stats" title="Domain statistics"><i class="fa-solid fa-chart-simple"></i><span class="mc-v">Statistics</span></button>
         <button class="meta-chip" id="btn-help" title="About VARUNA"><i class="fa-solid fa-circle-question"></i></button>
         <button class="meta-chip" id="btn-tour" title="Guided tour (G)"><i class="fa-solid fa-route"></i><span class="mc-v">Tour</span></button>
@@ -286,6 +287,14 @@ export function buildUI(state, actions) {
     <div id="hz-body" class="pnl-scroll"></div>
   </aside>
 
+  <aside id="advisory-panel" class="surface">
+    <div class="pnl-head">
+      <h3><i class="fa-solid fa-tower-broadcast" style="color:var(--accent,#7fa8cc);margin-right:7px"></i>Advisories &amp; Alerts</h3>
+      <button class="icon-btn sm" id="adv-close"><i class="fa-solid fa-xmark"></i></button>
+    </div>
+    <div id="adv-body" class="pnl-scroll"></div>
+  </aside>
+
   <aside id="stats-panel" class="surface">
     <div class="pnl-head">
       <h3>Domain statistics</h3>
@@ -431,10 +440,26 @@ export function buildUI(state, actions) {
   $('btn-hazard').onclick = () => {
     const open = $('hazard-panel').classList.contains('open');
     if (open) { $('hazard-panel').classList.remove('open'); actions.setHazardMode(false); }
-    else actions.openHazards();
+    else {
+      $('advisory-panel').classList.remove('open'); $('btn-advisory').classList.remove('active');
+      actions.openHazards();
+    }
     $('btn-hazard').classList.toggle('active', !open);
   };
   $('hz-close').onclick = () => { $('hazard-panel').classList.remove('open'); $('btn-hazard').classList.remove('active'); actions.setHazardMode(false); };
+
+  // ------------------------------------------------------- advisories
+  $('btn-advisory').onclick = () => {
+    const open = $('advisory-panel').classList.contains('open');
+    if (open) $('advisory-panel').classList.remove('open');
+    else {
+      $('hazard-panel').classList.remove('open'); $('btn-hazard').classList.remove('active');
+      actions.setHazardMode(false);
+      actions.openAdvisories();
+    }
+    $('btn-advisory').classList.toggle('active', !open);
+  };
+  $('adv-close').onclick = () => { $('advisory-panel').classList.remove('open'); $('btn-advisory').classList.remove('active'); };
 
   // ------------------------------------------------------- iso / section
   $('iso-slider').oninput = e => {
@@ -694,6 +719,7 @@ export function buildUI(state, actions) {
       $('stats-panel').classList.remove('open'); $('btn-stats').classList.remove('active');
       $('analysis-panel').classList.remove('open');
       $('hazard-panel').classList.remove('open'); $('btn-hazard').classList.remove('active');
+      $('advisory-panel').classList.remove('open'); $('btn-advisory').classList.remove('active');
       actions.setAnalysisMode(null);
       $('modal-scrim').classList.remove('open');
       // Escape also disarms drag-to-pan, restoring left-drag to orbit. Guarded
@@ -719,6 +745,7 @@ export function buildUI(state, actions) {
     else if (e.key === 'n' || e.key === 'N') actions.toggleAnomaly();
     else if (e.key === 'g' || e.key === 'G') actions.startTour();
     else if (e.key === 'h' || e.key === 'H') $('btn-hazard').click();
+    else if (e.key === 'b' || e.key === 'B') $('btn-advisory').click();
     else if (e.key === 'p' || e.key === 'P') actions.setAnalysisMode('point');
     else if (e.key === 't' || e.key === 'T') actions.setAnalysisMode('transect');
     else if (e.key === 'r' || e.key === 'R') actions.setAnalysisMode('area');

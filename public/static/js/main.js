@@ -19,6 +19,7 @@ import {
 import { createTour } from './tour.js';
 import { Analysis } from './analysis.js';
 import { Hazard } from './hazard.js';
+import { Advisory } from './advisory.js';
 
 const bootStatus = (msg, pct) => {
   document.getElementById('boot-status').textContent = msg;
@@ -149,6 +150,7 @@ const actions = {
     // the 3D forecast rebuild is per-pentad guarded and the panel re-render is
     // throttled inside onTimeChange, so playing the year stays smooth.
     Hazard.onTimeChange();
+    Advisory.onTimeChange();
   },
   /** Step by n pentads, wrapping around the year */
   stepTime(n) {
@@ -271,6 +273,7 @@ const actions = {
     Hazard.renderPanel();
   },
   setHazardMode(on) { Hazard.setEnabled(on); },
+  openAdvisories() { Advisory.renderPanel(); },
   selectInstrument(inst, fly = false) {
     state.selected = inst;
     Markers.select(inst);
@@ -511,6 +514,7 @@ async function boot() {
     bootStatus('Loading real IBTrACS cyclone archive…', 88);
     Analysis.init(state, actions);
     await Hazard.init(state, actions);
+    Advisory.init(state, actions);
 
     bootStatus('Wiring the bridge console…', 92);
     UI = buildUI(state, actions);
@@ -530,7 +534,7 @@ async function boot() {
     // Debug/QA handle — lets the headless visual-regression harnesses in
     // tools/dock_qa.mjs and tools/visual_qa.mjs drive the timeline, camera,
     // labels and hazard layer without synthesising input events.
-    window.VARUNA = { state, actions, UI, Scene, Hazard, Fields };
+    window.VARUNA = { state, actions, UI, Scene, Hazard, Advisory, Fields };
     window.__scene = Scene;
     window.__hazard = Hazard;
 

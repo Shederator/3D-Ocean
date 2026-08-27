@@ -464,3 +464,85 @@ api.get('/hazards/tchp', async (c) => {
     provenance: 'computed as ρcp∫(T−26)dz over 0–300 m from REAL WOA23 temperature'
   })
 })
+
+// ============================================================ Telegram alerts
+// The bot token lives ONLY on the server (Cloudflare secret / .dev.vars) — it
+// is never shipped to the browser. The Worker is stateless, so subscriber
+// chat-ids are discovered from Telegram's getUpdates on each call and merged
+// with any ids the client has cached from previous sends (localStorage).
+const tgToken = (c: any): string | null =>
+  (c.env && (c.env as any).TELEGRAM_BOT_TOKEN) || null
+
+async function tgAPI(token: string, method: string, body?: any) {
+  const r = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
+    method: body ? 'POST' : 'GET',
+    headers: body ? { 'content-type': 'application/json' } : undefined,
+    body: body ? JSON.stringify(body) : undefined
+  })
+  return r.json() as Promise<any>
+}
+
+async function tgDiscoverChats(token: string): Promise<{ id: number, name: string }[]> {
+  const upd = await tgAPI(token, 'getUpdates')
+  const chats = new Map<number, string>()
+  if (upd.ok) for (const u of upd.result) {
+    const ch = u.message?.chat || u.my_chat_member?.chat || u.channel_post?.chat
+    if (ch && (u.my_chat_member ? u.my_chat_member.new_chat_member?.status !== 'kicked' : true))
+      chats.set(ch.id, ch.title || [ch.first_name, ch.last_name].filter(Boolean).join(' ') || ch.username || String(ch.id))
+  }
+  return [...chats].map(([id, name]) => ({ id, name }))
+}
+
+// GET /api/telegram/status → is the bot configured, who is subscribed
+api.get('/telegram/status', async (c) => {
+  const token = tgToken(c)
+  if (!token) return c.json({ configured: false, bot: null, chats: [] })
+  try {
+    const me = await tgAPI(token, 'getMe')
+    if (!me.ok) return c.json({ configured: false, bot: null, chats: [], error: 'bad token' })
+    const chats = await tgDiscoverChats(token)
+    return c.json({
+      configured: true,
+      bot: { username: me.result.username, name: me.result.first_name },
+      chats: chats.map(ch => ({ id: ch.id, name: ch.name }))
+    })
+  } catch (e: any) {
+    return c.json({ configured: false, bot: null, chats: [], error: String(e?.message || e) }, 502)
+  }
+})
+
+// POST /api/telegram/notify { text, dedupe_key, known_chat_ids?: number[] }
+// Sends ONE message per subscribed chat. The client is responsible for the
+// once-only policy (dedupe_key persisted in localStorage); the server simply
+// refuses empty/oversized payloads and reports exactly who was reached.
+api.post('/telegram/notify', async (c) => {
+  const token = tgToken(c)
+  if (!token) return c.json({ ok: false, error: 'telegram not configured (set TELEGRAM_BOT_TOKEN)' }, 503)
+  let body: any
+  try { body = await c.req.json() } catch { return bad(c, 'JSON body required') }
+  const text = String(body?.text || '').trim()
+  if (!text) return bad(c, 'text required')
+  if (text.length > 4000) return bad(c, 'text too long (max 4000 chars)')
+  try {
+    const discovered = await tgDiscoverChats(token)
+    const known: number[] = Array.isArray(body?.known_chat_ids)
+      ? body.known_chat_ids.filter((n: any) => Number.isFinite(n)).slice(0, 50) : []
+    const ids = [...new Set([...discovered.map(ch => ch.id), ...known])]
+    if (!ids.length) {
+      const me = await tgAPI(token, 'getMe')
+      return c.json({
+        ok: false, sent: 0, chats: [],
+        error: 'no subscribers yet',
+        hint: me.ok ? `Open Telegram, search @${me.result.username} and press START to subscribe.` : 'bot unreachable'
+      })
+    }
+    const results = await Promise.all(ids.map(id =>
+      tgAPI(token, 'sendMessage', { chat_id: id, text, parse_mode: 'HTML', disable_web_page_preview: true })
+        .then(r => ({ id, ok: !!r.ok, error: r.ok ? null : r.description }))
+        .catch(e => ({ id, ok: false, error: String(e?.message || e) }))))
+    const sentTo = results.filter(r => r.ok).map(r => r.id)
+    return c.json({ ok: sentTo.length > 0, sent: sentTo.length, chats: sentTo, failed: results.filter(r => !r.ok) })
+  } catch (e: any) {
+    return c.json({ ok: false, error: String(e?.message || e) }, 502)
+  }
+})

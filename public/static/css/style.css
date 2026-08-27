@@ -1088,7 +1088,7 @@ kbd, .kbd {
 #ana-hint.on { display: block; }
 .sp-note { font-size: 9.5px; color: var(--text-4); margin-top: 7px; line-height: 1.4; }
 
-#analysis-panel, #hazard-panel {
+#analysis-panel, #hazard-panel, #advisory-panel {
   position: absolute; z-index: 44;
   top: calc(var(--tb-h) + var(--gutter)); right: var(--gutter);
   width: 384px;
@@ -1098,7 +1098,7 @@ kbd, .kbd {
   transform: translateX(calc(100% + var(--gutter))); opacity: 0;
   transition: transform .32s var(--ease), opacity .22s;
 }
-#analysis-panel.open, #hazard-panel.open { transform: none; opacity: 1; }
+#analysis-panel.open, #hazard-panel.open, #advisory-panel.open { transform: none; opacity: 1; }
 .pnl-scroll { overflow-y: auto; min-height: 0; padding-right: 4px; margin-right: -6px; }
 .pnl-scroll::-webkit-scrollbar { width: 7px; }
 .pnl-scroll::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.10); border-radius: 4px; }
@@ -1330,6 +1330,35 @@ kbd, .kbd {
 }
 
 @media (max-width: 860px) {
-  #analysis-panel, #hazard-panel { width: calc(100vw - var(--gutter) * 2); }
+  #analysis-panel, #hazard-panel, #advisory-panel { width: calc(100vw - var(--gutter) * 2); }
   .hz-tiles { grid-template-columns: repeat(2, 1fr); }
+}
+
+/* ---------------------------------------------------------------------------
+   Advisories & Alerts tab (beside Hazards) — chip + Telegram relay card
+--------------------------------------------------------------------------- */
+.adv-chip { position: relative; }
+.adv-chip i { color: #7fa8cc; }
+.adv-chip.active { background: rgba(127,168,204,.12); border-color: rgba(127,168,204,.4); color: #a8c8e8; }
+.adv-chip .hz-badge { background: #c05138; color: #fff; }
+
+#tg-card { padding-bottom: 10px; }
+.tg-status {
+  font-size: 11px; color: var(--text-2); line-height: 1.5;
+  padding-bottom: 8px; border-bottom: 1px solid rgba(255,255,255,.06); margin-bottom: 8px;
+}
+.tg-status b { color: var(--text); }
+.tg-status code {
+  font-family: var(--mono); font-size: 10px; background: rgba(255,255,255,.06);
+  padding: 1px 5px; border-radius: 4px;
+}
+.tg-controls { display: flex; flex-direction: column; gap: 6px; margin-bottom: 8px; }
+.tg-controls .mini-btn { justify-content: center; }
+.tg-meta { font-size: 10px; color: var(--text-3); line-height: 1.6; margin-bottom: 6px; }
+.tg-meta i { color: var(--accent-dim); margin-right: 4px; width: 12px; text-align: center; }
+.tg-preview {
+  font-family: var(--mono); font-size: 9.5px; line-height: 1.55; color: var(--text-2);
+  background: rgba(0,0,0,.25); border: 1px solid rgba(255,255,255,.06);
+  border-radius: 8px; padding: 10px 12px; margin-top: 8px;
+  white-space: pre-wrap; word-break: break-word; max-height: 260px; overflow-y: auto;
 }
