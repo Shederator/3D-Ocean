@@ -1091,7 +1091,7 @@ kbd, .kbd {
 #analysis-panel, #hazard-panel, #advisory-panel {
   position: absolute; z-index: 44;
   top: calc(var(--tb-h) + var(--gutter)); right: var(--gutter);
-  width: 420px;
+  width: 384px;
   max-height: calc(100% - var(--tb-h) - var(--dock-h) - var(--gutter) * 2);
   display: flex; flex-direction: column; overflow: hidden;
   padding: 14px 16px 14px;
@@ -1102,11 +1102,6 @@ kbd, .kbd {
 .pnl-scroll { overflow-y: auto; min-height: 0; padding-right: 4px; margin-right: -6px; }
 .pnl-scroll::-webkit-scrollbar { width: 7px; }
 .pnl-scroll::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.10); border-radius: 4px; }
-#analysis-panel .pnl-head h3 i { color: var(--accent); margin-right: 7px; }
-#analysis-panel .insp-kv { margin-bottom: 9px; }
-#analysis-panel .stat-strip { margin-bottom: 11px; }
-#analysis-panel .chart-block { margin-bottom: 12px; }
-#analysis-panel .chart-title { margin-bottom: 6px; }
 
 .ana-actions { display: flex; gap: 7px; margin: 4px 0 13px; }
 .ana-actions .mini-btn { flex: 1; }
@@ -1326,36 +1321,6 @@ kbd, .kbd {
 }
 .hz-gen b { margin-left: 3px; }
 .hz-gen.good b { color: #8fd0a0; } .hz-gen.mid b { color: #d4bc5c; } .hz-gen.poor b { color: #e0975f; }
-
-.hz-status {
-  display: flex; align-items: center; gap: 9px;
-  padding: 10px 12px; margin: 7px 0 3px;
-  border: 1px solid var(--line); border-radius: var(--r-sm);
-  background: var(--inset);
-}
-.hz-status-dot { width: 9px; height: 9px; border-radius: 50%; flex: none; background: #7fa8cc; }
-.hz-status b { display: block; font-size: 12px; letter-spacing: .03em; }
-.hz-status small { display: block; color: var(--text-3); font-size: 9.5px; margin-top: 1px; }
-.hz-status em { margin-left: auto; color: var(--text-4); font-family: var(--mono); font-size: 8.5px; }
-.hz-status.rk-ok .hz-status-dot { background: #5f9e82; }
-.hz-status.rk-mod .hz-status-dot { background: #d4bc5c; }
-.hz-status.rk-high .hz-status-dot { background: #d98a6a; }
-.hz-status.rk-sev { border-color: rgba(192,81,56,.35); background: rgba(192,81,56,.07); }
-.hz-status.rk-sev .hz-status-dot { background: #d96455; }
-.hz-kv-primary { margin: 2px 0 10px; }
-.hz-kv-primary .hz-kv { flex: 1 1 44%; padding: 6px 8px; }
-.hz-main-chart { margin: 2px 0 9px; }
-.hz-risk-chart { margin-bottom: 10px; }
-.hz-forecast-details { margin-top: 5px; }
-.hz-tools-details { margin: 12px 0 6px; }
-.hz-tools-details .hz-toggles { padding-bottom: 10px; }
-.hz-actions { margin-top: 10px; margin-bottom: 8px; }
-.hz-source {
-  display: flex; justify-content: center; align-items: center; gap: 6px;
-  color: var(--text-4); font-family: var(--mono); font-size: 8.5px;
-  padding: 5px 0 1px;
-}
-.hz-source i { color: var(--accent-dim); }
 
 .hz-storm.live-now { border-color: rgba(192,81,56,.55); background: rgba(192,81,56,.08); }
 .hz-live-tag {

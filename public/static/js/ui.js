@@ -112,14 +112,14 @@ export function buildUI(state, actions) {
       </section>
 
       <section class="sec">
-        <h2 class="sec-title">Analytics <span class="sec-note">select + click map</span></h2>
+        <h2 class="sec-title">Analysis tools <span class="sec-note">click-to-query</span></h2>
         <div class="mode-row" id="ana-row">
           <button class="mode-btn" data-ana="point" title="Interrogate a single water column"><i class="fa-solid fa-crosshairs"></i><span>Point</span></button>
           <button class="mode-btn" data-ana="transect" title="Draw a custom vertical section"><i class="fa-solid fa-draw-polygon"></i><span>Transect</span></button>
           <button class="mode-btn" data-ana="area" title="Region statistics over a box"><i class="fa-solid fa-vector-square"></i><span>Area</span></button>
         </div>
         <div id="ana-hint"></div>
-        <button class="mini-btn" id="ana-clear" style="width:100%;margin-top:8px"><i class="fa-solid fa-eraser"></i> Clear results</button>
+        <button class="mini-btn" id="ana-clear" style="width:100%;margin-top:8px"><i class="fa-solid fa-eraser"></i> Clear analysis overlays</button>
       </section>
 
       <section class="sec">
@@ -273,7 +273,7 @@ export function buildUI(state, actions) {
 
   <aside id="analysis-panel" class="surface">
     <div class="pnl-head">
-      <h3 id="ana-title"><i class="fa-solid fa-chart-line"></i> Analytics</h3>
+      <h3 id="ana-title">Analysis</h3>
       <button class="icon-btn sm" id="ana-close"><i class="fa-solid fa-xmark"></i></button>
     </div>
     <div id="ana-body" class="pnl-scroll"></div>
