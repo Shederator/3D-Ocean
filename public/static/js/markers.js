@@ -10,10 +10,12 @@
 //     scene objects, one draw call for the entire fleet.
 //   · PROXIMITY REVEAL — moving the pointer within a radius of a marker (or
 //     clicking / selecting it) pops up the actual miniature 3D platform model
-//     (capsule float, winged glider, discus buoy, rosette cage) with a spring
+//     (APEX float, torpedo glider, discus buoy, rosette cage) with a spring
 //     ease; it folds away when the pointer leaves. Models render via ONE
 //     InstancedMesh per platform kind — merged geometry, baked vertex colors,
 //     at most 4 extra draw calls no matter how many platforms are revealed.
+//   · SELECTION — one soft glow pooled under the platform in its kind color
+//     plus a gentle scale lift on the model. No rings, ever.
 //
 // Picking/hover is pure 2D screen-space math against a throttled projection
 // pass — no raycasting against proxy meshes. All transitions crossfade.
@@ -183,6 +185,7 @@ export const Markers = {
   // geometry with baked vertex colors → one InstancedMesh per kind.
   _bake(geo, color, mtx) {
     if (mtx) geo.applyMatrix4(mtx);
+    if (geo.index) geo = geo.toNonIndexed();   // mergeGeometries needs uniform indexing
     const c = new THREE.Color(color);
     const n = geo.getAttribute('position').count;
     const col = new Float32Array(n * 3);
@@ -198,55 +201,67 @@ export const Markers = {
       new THREE.Vector3(sx, sy, sz));
   },
 
+  // APEX-style profiling float: slim pressure hull, top dome, damping disc
+  // near the head, dark CTD end-cap, whip antenna. No base ring.
   _argoGeo(color) {
-    const dark = 0x22303e, B = this._bake.bind(this), M = this._mt.bind(this);
+    const dark = 0x22303e, lite = 0xe8edf2;
+    const B = this._bake.bind(this), M = this._mt.bind(this);
     return BufferGeometryUtils.mergeGeometries([
-      B(new THREE.CapsuleGeometry(0.13, 0.34, 4, 12), color, M(0, 0.30, 0)),
-      B(new THREE.CylinderGeometry(0.155, 0.155, 0.055, 14), dark, M(0, 0.145, 0)),
-      B(new THREE.CylinderGeometry(0.014, 0.014, 0.30, 5), dark, M(0, 0.66, 0)),
-      B(new THREE.SphereGeometry(0.035, 8, 6), 0xffffff, M(0, 0.82, 0)),
-      B(this._ringGeo(0.20, 0.255), color, M(0, 0.02, 0))
+      B(new THREE.CylinderGeometry(0.092, 0.102, 0.52, 16), color, M(0, 0.33, 0)),      // pressure hull
+      B(new THREE.SphereGeometry(0.092, 14, 10), color, M(0, 0.585, 0, 0, 0, 0, 1, 0.62, 1)), // top dome
+      B(new THREE.CylinderGeometry(0.165, 0.165, 0.016, 20), dark, M(0, 0.545, 0)),    // damping disc
+      B(new THREE.CylinderGeometry(0.104, 0.104, 0.045, 16), dark, M(0, 0.115, 0)),    // sensor band
+      B(new THREE.CylinderGeometry(0.058, 0.076, 0.07, 12), dark, M(0, 0.045, 0)),     // CTD end-cap
+      B(new THREE.CylinderGeometry(0.009, 0.009, 0.32, 6), lite, M(0, 0.795, 0)),      // whip antenna
+      B(new THREE.SphereGeometry(0.028, 8, 6), 0xffffff, M(0, 0.965, 0))               // antenna tip
     ]);
   },
+  // Slocum-style glider: torpedo hull, dark nose, swept wing plate, tail fin.
   _gliderGeo(color) {
-    const dark = 0x22303e, B = this._bake.bind(this), M = this._mt.bind(this);
+    const dark = 0x22303e;
+    const B = this._bake.bind(this), M = this._mt.bind(this);
     return BufferGeometryUtils.mergeGeometries([
-      B(new THREE.SphereGeometry(0.15, 14, 10), color, M(0, 0.34, 0, 0, 0, 0, 2.5, 0.85, 0.85)),
-      B(new THREE.BoxGeometry(0.34, 0.02, 0.72), dark, M(-0.02, 0.34, 0)),
-      B(new THREE.BoxGeometry(0.16, 0.22, 0.02), dark, M(-0.30, 0.46, 0)),
-      B(new THREE.SphereGeometry(0.032, 8, 6), 0xffffff, M(-0.30, 0.60, 0)),
-      B(this._ringGeo(0.20, 0.255), color, M(0, 0.02, 0))
+      B(new THREE.CapsuleGeometry(0.095, 0.52, 4, 12), color, M(0, 0.30, 0, 0, 0, Math.PI / 2)), // hull
+      B(new THREE.CylinderGeometry(0.002, 0.088, 0.14, 12), dark, M(0.36, 0.30, 0, 0, 0, -Math.PI / 2)), // nose cone
+      B(new THREE.BoxGeometry(0.26, 0.012, 0.78), dark, M(-0.04, 0.30, 0)),            // wing plate
+      B(new THREE.BoxGeometry(0.15, 0.20, 0.014), dark, M(-0.32, 0.44, 0)),            // tail fin
+      B(new THREE.CylinderGeometry(0.007, 0.007, 0.14, 5), 0xe8edf2, M(-0.32, 0.60, 0)), // antenna
+      B(new THREE.SphereGeometry(0.026, 8, 6), 0xffffff, M(-0.32, 0.68, 0))            // tip
     ]);
   },
+  // RAMA/ATLAS surface buoy: discus hull, deck, mast, reflector, beacon.
   _mooringGeo(color) {
-    const dark = 0x22303e, B = this._bake.bind(this), M = this._mt.bind(this);
+    const dark = 0x22303e;
+    const B = this._bake.bind(this), M = this._mt.bind(this);
     return BufferGeometryUtils.mergeGeometries([
-      B(new THREE.CylinderGeometry(0.26, 0.19, 0.12, 18), color, M(0, 0.16, 0)),
-      B(new THREE.CylinderGeometry(0.016, 0.024, 0.36, 6), dark, M(0, 0.40, 0)),
-      B(new THREE.BoxGeometry(0.14, 0.05, 0.02), dark, M(0, 0.545, 0)),
-      B(new THREE.SphereGeometry(0.035, 8, 6), 0xffffff, M(0, 0.60, 0)),
-      B(this._ringGeo(0.24, 0.30), color, M(0, 0.02, 0))
+      B(new THREE.CylinderGeometry(0.29, 0.21, 0.13, 20), color, M(0, 0.135, 0)),      // discus hull
+      B(new THREE.CylinderGeometry(0.225, 0.225, 0.028, 20), dark, M(0, 0.214, 0)),    // deck
+      B(new THREE.CylinderGeometry(0.016, 0.026, 0.32, 8), dark, M(0, 0.39, 0)),       // mast
+      B(new THREE.OctahedronGeometry(0.055), 0xe8edf2, M(0, 0.50, 0)),                 // radar reflector
+      B(new THREE.SphereGeometry(0.032, 8, 6), 0xffffff, M(0, 0.61, 0))                // beacon light
     ]);
   },
+  // CTD rosette: twin frame hoops, vertical struts, ring of sample bottles.
   _ctdGeo(color) {
-    const dark = 0x22303e, B = this._bake.bind(this), M = this._mt.bind(this);
+    const dark = 0x22303e;
+    const B = this._bake.bind(this), M = this._mt.bind(this);
     const parts = [
-      B(new THREE.CylinderGeometry(0.16, 0.16, 0.26, 8, 1, true), color, M(0, 0.20, 0)),
-      B(new THREE.CylinderGeometry(0.012, 0.012, 0.18, 6), dark, M(0, 0.42, 0)),
-      B(new THREE.SphereGeometry(0.032, 8, 6), 0xffffff, M(0, 0.53, 0)),
-      B(this._ringGeo(0.20, 0.255), color, M(0, 0.02, 0))
+      B(new THREE.TorusGeometry(0.165, 0.013, 6, 22), dark, M(0, 0.415, 0, Math.PI / 2)), // top hoop
+      B(new THREE.TorusGeometry(0.165, 0.013, 6, 22), dark, M(0, 0.055, 0, Math.PI / 2)), // bottom hoop
+      B(new THREE.CylinderGeometry(0.017, 0.017, 0.34, 6), 0xe8edf2, M(0, 0.235, 0)),  // center pylon
+      B(new THREE.SphereGeometry(0.026, 8, 6), 0xffffff, M(0, 0.475, 0))               // lift bail
     ];
-    for (let i = 0; i < 6; i++) {
-      const a = (i / 6) * Math.PI * 2;
-      parts.push(B(new THREE.CylinderGeometry(0.030, 0.030, 0.20, 6), color,
-        M(Math.cos(a) * 0.115, 0.20, Math.sin(a) * 0.115)));
+    for (let i = 0; i < 3; i++) {                                                      // frame struts
+      const a = (i / 3) * Math.PI * 2 + 0.3;
+      parts.push(B(new THREE.CylinderGeometry(0.011, 0.011, 0.36, 5), dark,
+        M(Math.cos(a) * 0.165, 0.235, Math.sin(a) * 0.165)));
+    }
+    for (let i = 0; i < 8; i++) {                                                      // sample bottles
+      const a = (i / 8) * Math.PI * 2;
+      parts.push(B(new THREE.CylinderGeometry(0.028, 0.028, 0.26, 8), color,
+        M(Math.cos(a) * 0.118, 0.235, Math.sin(a) * 0.118)));
     }
     return BufferGeometryUtils.mergeGeometries(parts);
-  },
-  _ringGeo(r0, r1) {
-    const g = new THREE.RingGeometry(r0, r1, 28);
-    g.rotateX(-Math.PI / 2);
-    return g;
   },
 
   _buildInstanced() {
@@ -304,27 +319,38 @@ export const Markers = {
     }
   },
 
-  // ================================================================== halo
+  // ========================================================= selection glow
+  // Selected state = ONE soft radial glow pooled under the platform in its
+  // own kind color (no rings) + a gentle scale lift on the model itself.
   _buildHalo() {
-    const haloGroup = new THREE.Group();
-    const mkRing = (r0, r1, op) => {
-      const g = new THREE.RingGeometry(r0, r1, 48);
-      g.rotateX(-Math.PI / 2);
-      return new THREE.Mesh(g, new THREE.MeshBasicMaterial({
-        color: 0x6bd4dd, transparent: true, opacity: op, side: THREE.DoubleSide, depthWrite: false
-      }));
-    };
-    haloGroup.add(mkRing(0.85, 0.92, 0.9), mkRing(1.10, 1.13, 0.45));
-    haloGroup.visible = false;
-    haloGroup.renderOrder = 60;
-    this.halo = haloGroup;
-    Scene.scene.add(haloGroup);
+    const size = 128, cv = document.createElement('canvas');
+    cv.width = cv.height = size;
+    const g = cv.getContext('2d');
+    const grad = g.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
+    grad.addColorStop(0.0, 'rgba(255,255,255,0.85)');
+    grad.addColorStop(0.35, 'rgba(255,255,255,0.30)');
+    grad.addColorStop(1.0, 'rgba(255,255,255,0)');
+    g.fillStyle = grad;
+    g.fillRect(0, 0, size, size);
+    const tex = new THREE.CanvasTexture(cv);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    const geo = new THREE.PlaneGeometry(2.1, 2.1);
+    geo.rotateX(-Math.PI / 2);
+    const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({
+      map: tex, transparent: true, opacity: 0.55, depthWrite: false,
+      blending: THREE.AdditiveBlending, toneMapped: false, color: 0xffffff
+    }));
+    mesh.visible = false;
+    mesh.renderOrder = 46;            // beneath glyphs & models
+    this.halo = mesh;
+    Scene.scene.add(mesh);
   },
 
   // ============================================================ public API
   select(inst) {
     this.haloTarget = inst ? this.byId[inst.id] : null;
     this.halo.visible = !!this.haloTarget;
+    if (this.haloTarget) this.halo.material.color.setHex(COLORS[this.haloTarget.kind]);
     this.showTracks(inst);
     this._projectDirty = true;
   },
@@ -484,7 +510,9 @@ export const Markers = {
           // overshoot ease — the model “pops” slightly past full size, then settles
           const a = m.modelAmt;
           const pop = a < 1 ? a * (1 + 0.28 * (1 - a) * Math.sin(a * Math.PI)) : a;
-          const s = Math.min(2.2, Math.max(0.7, dist / 22)) * pop;
+          let s = Math.min(2.2, Math.max(0.7, dist / 22)) * pop;
+          // selected platform stands a touch taller with a slow breath
+          if (this.haloTarget === m) s *= 1.14 + 0.035 * Math.sin(elapsed * 2.2);
           this._tmpP.set(m.x, 0, m.z);
           this._tmpQ.setFromAxisAngle(UP, m.heading);
           this._tmpS.setScalar(s);
@@ -503,15 +531,14 @@ export const Markers = {
       im.visible = counts[kind] > 0;
     }
 
-    // --- selection halo
+    // --- selection glow: soft breathing pool of light, no rings
     if (this.haloTarget) {
       const m = this.haloTarget;
       const dist = Math.hypot(m.x - cp.x, cp.y, m.z - cp.z);
-      const s = Math.min(2.6, Math.max(0.55, dist / 34));
-      this.halo.position.set(m.x, 0.06, m.z);
-      this.halo.scale.setScalar(s * (1 + 0.06 * Math.sin(elapsed * 2.6)));
-      this.halo.rotation.y = elapsed * 0.5;
-      this.halo.children[0].material.opacity = 0.75 + 0.2 * Math.sin(elapsed * 2.6);
+      const s = Math.min(2.4, Math.max(0.6, dist / 30));
+      this.halo.position.set(m.x, 0.045, m.z);
+      this.halo.scale.setScalar(s);
+      this.halo.material.opacity = 0.42 + 0.14 * Math.sin(elapsed * 2.2);
     }
   }
 };
