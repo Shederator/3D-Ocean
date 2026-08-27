@@ -144,7 +144,11 @@ const actions = {
         renderInspector(UI, state.selected);
       }
     }
-    if (!state.playing) { Analysis.refresh(); Hazard.onTimeChange(); }
+    if (!state.playing) Analysis.refresh();
+    // Hazard predictions re-sync on EVERY time change (playback included) —
+    // the 3D forecast rebuild is per-pentad guarded and the panel re-render is
+    // throttled inside onTimeChange, so playing the year stays smooth.
+    Hazard.onTimeChange();
   },
   /** Step by n pentads, wrapping around the year */
   stepTime(n) {
@@ -462,6 +466,10 @@ function restoreFromHash() {
     if (p.has('m')) actions.setMode(p.get('m'));
     if (p.has('d')) actions.setDepth(+p.get('d'));
     if (p.has('t')) actions.setTimeIndex(+p.get('t'));
+    if (p.get('hz') === '1') {           // restore an open hazard console
+      actions.openHazards();
+      document.getElementById('btn-hazard')?.classList.add('active');
+    }
     return true;
   } catch { return false; }
 }

@@ -624,7 +624,8 @@ export function buildUI(state, actions) {
   $('btn-share').onclick = () => {
     const p = new URLSearchParams({
       v: state.varId, m: state.mode, d: Math.round(state.depth), t: state.timeIdx,
-      p: state.palette, a: state.anomaly ? 1 : 0
+      p: state.palette, a: state.anomaly ? 1 : 0,
+      ...($('hazard-panel').classList.contains('open') ? { hz: 1 } : {})
     });
     const url = `${location.origin}${location.pathname}#${p}`;
     navigator.clipboard?.writeText(url).then(

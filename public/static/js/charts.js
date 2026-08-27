@@ -647,3 +647,100 @@ export function drawStormIntensity(canvas, track, { height = 120 } = {}) {
   ctx.fillText(track[track.length - 1]?.time?.slice(0, 10) || '', padL + pw, h - 5);
   ctx.fillText('kt', padL + pw - 4, padT + 11);
 }
+
+/**
+ * Live forecast intensity chart: observed past (solid), model forecast
+ * (dashed accent), verifying best track (thin white) — x axis = lead hours.
+ * Rows: [{tau_h, wind_kt}] each.
+ */
+export function drawForecastIntensity(canvas, { past = [], fc = [], verify = [] } = {}, { height = 130 } = {}) {
+  const { ctx, w, h } = setupCanvas(canvas, height);
+  const padL = 34, padR = 10, padT = 8, padB = 18;
+  const pw = w - padL - padR, ph = h - padT - padB;
+  const all = [...past, ...fc, ...verify];
+  if (!all.length) return;
+  const t0 = Math.min(...all.map(p => p.tau_h)), t1 = Math.max(...all.map(p => p.tau_h), 12);
+  const wmax = Math.max(70, Math.max(...all.map(p => p.wind_kt || 0)) * 1.12);
+  const X = t => padL + ((t - t0) / Math.max(1, t1 - t0)) * pw;
+  const Y = v => padT + (1 - v / wmax) * ph;
+  ctx.font = FONT;
+  const bands = [[17, '#7fa8cc22'], [34, '#d4bc5c22'], [48, '#e0975f26'], [64, '#d98a6a26'], [90, '#c0513826'], [120, '#8f1d1a2e']];
+  for (let b = 0; b < bands.length; b++) {
+    const lo = bands[b][0], hi = b < bands.length - 1 ? bands[b + 1][0] : wmax;
+    if (lo > wmax) break;
+    ctx.fillStyle = bands[b][1];
+    ctx.fillRect(padL, Y(Math.min(hi, wmax)), pw, Y(lo) - Y(Math.min(hi, wmax)));
+  }
+  for (const tv of [34, 64, 90, 120]) {
+    if (tv > wmax) continue;
+    ctx.strokeStyle = GRID;
+    ctx.beginPath(); ctx.moveTo(padL, Y(tv)); ctx.lineTo(padL + pw, Y(tv)); ctx.stroke();
+    ctx.fillStyle = TXT; ctx.textAlign = 'right'; ctx.fillText(String(tv), padL - 4, Y(tv) + 3);
+  }
+  // analysis-time divider
+  ctx.strokeStyle = 'rgba(255,255,255,0.30)';
+  ctx.setLineDash([2, 3]);
+  ctx.beginPath(); ctx.moveTo(X(0), padT); ctx.lineTo(X(0), padT + ph); ctx.stroke();
+  ctx.setLineDash([]);
+  const line = (rows, color, width, dash) => {
+    if (rows.length < 2) return;
+    ctx.strokeStyle = color; ctx.lineWidth = width;
+    if (dash) ctx.setLineDash(dash);
+    ctx.beginPath();
+    rows.forEach((p, i) => { const x = X(p.tau_h), y = Y(p.wind_kt || 0); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); });
+    ctx.stroke(); ctx.setLineDash([]);
+  };
+  line(past, '#e0975f', 2);
+  line(verify.length ? [past[past.length - 1], ...verify] : [], 'rgba(255,255,255,0.55)', 1.2);
+  line(fc, '#d98a6a', 2, [5, 3]);
+  ctx.strokeStyle = AXIS; ctx.strokeRect(padL, padT, pw, ph);
+  ctx.fillStyle = TXT; ctx.textAlign = 'left'; ctx.fillText(`${t0} h`, padL, h - 5);
+  ctx.textAlign = 'center'; ctx.fillText('analysis', X(0), h - 5);
+  ctx.textAlign = 'right'; ctx.fillText(`+${t1} h`, padL + pw, h - 5);
+  ctx.fillText('kt', padL + pw - 4, padT + 11);
+}
+
+/**
+ * Annual cyclone-risk strip: 73-pentad OGP curve with real genesis ticks and
+ * a marker at the current pentad. risk: Float32Array(73) 0..1;
+ * ticks: [{pentad, name}].
+ */
+export function drawRiskStrip(canvas, risk, ticks, current, { height = 64 } = {}) {
+  const { ctx, w, h } = setupCanvas(canvas, height);
+  const padB = 14, ph = h - padB - 4;
+  const X = p => (p / 72) * (w - 2) + 1;
+  ctx.font = FONT;
+  // filled risk curve
+  ctx.beginPath();
+  ctx.moveTo(X(0), 4 + ph);
+  for (let p = 0; p < 73; p++) ctx.lineTo(X(p), 4 + ph * (1 - Math.min(1, risk[p])));
+  ctx.lineTo(X(72), 4 + ph);
+  ctx.closePath();
+  const grad = ctx.createLinearGradient(0, 4, 0, 4 + ph);
+  grad.addColorStop(0, 'rgba(192,81,56,0.55)');
+  grad.addColorStop(0.5, 'rgba(212,188,92,0.30)');
+  grad.addColorStop(1, 'rgba(127,168,204,0.08)');
+  ctx.fillStyle = grad; ctx.fill();
+  ctx.strokeStyle = 'rgba(217,138,106,0.8)'; ctx.lineWidth = 1.4;
+  ctx.beginPath();
+  for (let p = 0; p < 73; p++) {
+    const x = X(p), y = 4 + ph * (1 - Math.min(1, risk[p]));
+    p ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
+  }
+  ctx.stroke();
+  // real genesis ticks
+  ctx.fillStyle = '#fdeedd'; ctx.textAlign = 'center';
+  for (const t of ticks) {
+    const x = X(t.pentad);
+    ctx.fillStyle = 'rgba(253,238,221,0.9)';
+    ctx.fillRect(x - 0.7, 4, 1.4, ph);
+    ctx.fillStyle = '#c8b39b';
+    ctx.fillText(t.name.slice(0, 3), Math.min(w - 12, Math.max(12, x)), h - 3);
+  }
+  // current pentad marker
+  const cx = X(current);
+  ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.6;
+  ctx.beginPath(); ctx.moveTo(cx, 2); ctx.lineTo(cx, 4 + ph); ctx.stroke();
+  ctx.fillStyle = '#fff';
+  ctx.beginPath(); ctx.arc(cx, 4 + ph * (1 - Math.min(1, risk[Math.round(current)] || 0)), 3, 0, 7); ctx.fill();
+}
