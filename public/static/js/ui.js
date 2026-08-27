@@ -66,7 +66,7 @@ export function buildUI(state, actions) {
       <span class="tb-div"></span>
       <div id="var-chips" role="tablist" aria-label="Model variable"></div>
       <span class="tb-div"></span>
-      <button class="pill-toggle" id="anom-toggle" title="Show departure from the annual mean">
+      <button class="pill-toggle" id="anom-toggle" title="Show departure from the annual mean (N)">
         <span class="status-dot"></span> Anomaly
       </button>
       <div id="search-wrap">
@@ -258,6 +258,14 @@ export function buildUI(state, actions) {
       </g>
       <circle class="cmp-hub" cx="17" cy="17" r="1.5"/>
     </svg>
+  </button>
+
+  <!-- Pan toggle, stacked directly under the compass so the two view controls
+       read as one cluster. The button IS the drag-to-pan switch — it arms
+       left-drag panning directly rather than opening a panel of its own. -->
+  <button id="pan-btn" title="Drag to pan (V) — left button moves the map"
+          aria-label="Drag to pan" aria-pressed="false">
+    <i class="fa-solid fa-up-down-left-right" aria-hidden="true"></i>
   </button>
 
   <aside id="analysis-panel" class="surface">
@@ -614,6 +622,11 @@ export function buildUI(state, actions) {
   $('modal-scrim').addEventListener('click', e => { if (e.target.id === 'modal-scrim') e.target.classList.remove('open'); });
   $('compass').onclick = () => actions.resetView();
 
+  // ------------------------------------------------------------------- pan
+  // The button is the control itself: one click arms left-drag panning, so
+  // recentring is done by dragging the map rather than through a sub-panel.
+  $('pan-btn').onclick = () => actions.togglePanDrag();
+
   $('insp-tabs').addEventListener('click', e => {
     const t = e.target.closest('.itab'); if (!t) return;
     document.querySelectorAll('.itab').forEach(x => x.classList.remove('active'));
@@ -622,9 +635,43 @@ export function buildUI(state, actions) {
     if (state.selected) renderInspector(UI, state.selected);
   });
 
+  // ------------------------------------------- WASD flight (creative-mode)
+  // Held keys are tracked in a set and consumed once per frame by the animate
+  // loop, so movement is smooth and diagonals combine — a keydown-per-step
+  // binding would stutter at the OS repeat rate instead.
+  //
+  // Always live — no mode to arm. WASD is muted only while typing, so the
+  // search box still accepts the letters. Physical e.code, not e.key, so the
+  // keys stay in the same physical place on AZERTY/Dvorak.
+  //
+  // 'A' therefore belongs to flight now; anomaly moved to 'N' (see below).
+  const flyKeys = new Set();
+  const FLY_CODES = { KeyW: 'w', KeyA: 'a', KeyS: 's', KeyD: 'd', KeyQ: 'q', KeyE: 'e' };
+  actions.flyKeys = flyKeys;
+  const typing = e => e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA'
+    || e.target.isContentEditable;
+  addEventListener('keydown', e => {
+    // Ctrl/Cmd/Alt combos belong to the browser and the OS: swallowing them
+    // here would break Cmd+A select-all, Ctrl+S, Ctrl+W and friends. This
+    // only became a real hazard once flight stopped being gated behind a mode.
+    if (typing(e) || e.ctrlKey || e.metaKey || e.altKey) return;
+    const k = FLY_CODES[e.code];
+    if (!k) return;
+    e.preventDefault();
+    flyKeys.add(k);
+  });
+  addEventListener('keyup', e => {
+    const k = FLY_CODES[e.code];
+    if (k) flyKeys.delete(k);
+  });
+  // Losing focus mid-hold would otherwise leave the view drifting forever.
+  addEventListener('blur', () => flyKeys.clear());
+
   // ------------------------------------------------------- keyboard
   addEventListener('keydown', e => {
     if (e.target.tagName === 'INPUT') { if (e.key === 'Escape') e.target.blur(); return; }
+    // WASD/QE always belong to the camera — consumed by the flight handler above.
+    if (FLY_CODES[e.code] && !e.ctrlKey && !e.metaKey && !e.altKey) return;
     if (e.code === 'Space') { e.preventDefault(); actions.togglePlay(); }
     else if (e.key === '/') { e.preventDefault(); sb.focus(); }
     else if (e.key === 'Escape') {
@@ -634,18 +681,35 @@ export function buildUI(state, actions) {
       $('hazard-panel').classList.remove('open'); $('btn-hazard').classList.remove('active');
       actions.setAnalysisMode(null);
       $('modal-scrim').classList.remove('open');
+      // Escape also disarms drag-to-pan, restoring left-drag to orbit. Guarded
+      // so Escape stays silent (no toast) when pan mode was never armed.
+      if (document.getElementById('pan-btn').getAttribute('aria-pressed') === 'true') {
+        actions.togglePanDrag(false);
+      }
+    }
+    // SHIFT+arrows pan the map. Checked BEFORE the bare arrows, which step the
+    // timeline — otherwise Shift+Right matches ArrowRight first and scrubs time.
+    else if (e.shiftKey && e.key.startsWith('Arrow')) {
+      e.preventDefault();
+      const d = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
+      if (d) actions.pan(d[0], d[1]);
     }
     else if (e.key === 'ArrowRight') actions.stepTime(1);
     else if (e.key === 'ArrowLeft') actions.stepTime(-1);
     else if (e.key === '[') actions.setDepth(Math.max(0, state.depth - 50));
     else if (e.key === ']') actions.setDepth(Math.min(5500, state.depth + 50));
     else if (e.key >= '1' && e.key <= '5') actions.setVariable(VARIABLES[+e.key - 1].id);
-    else if (e.key === 'a' || e.key === 'A') actions.toggleAnomaly();
+    // 'N' for anomaly: 'A' is now permanently strafe-left. Kept as a letter
+    // rather than folded into a modifier so the shortcut stays one keypress.
+    else if (e.key === 'n' || e.key === 'N') actions.toggleAnomaly();
     else if (e.key === 'g' || e.key === 'G') actions.startTour();
     else if (e.key === 'h' || e.key === 'H') $('btn-hazard').click();
     else if (e.key === 'p' || e.key === 'P') actions.setAnalysisMode('point');
     else if (e.key === 't' || e.key === 'T') actions.setAnalysisMode('transect');
     else if (e.key === 'r' || e.key === 'R') actions.setAnalysisMode('area');
+    // Pan. 'v' (view) because p/t/r are analysis tools and the arrow keys are
+    // already the timeline; SHIFT+arrows pan without stealing that binding.
+    else if (e.key === 'v' || e.key === 'V') $('pan-btn').click();
   });
 
   return UI;
@@ -1056,10 +1120,15 @@ function showHelp() {
     <h4>The annual cycle</h4>
     <p>The timeline spans a <b>full climatological year in 73 pentads</b> (5-day means). Press play to watch the monsoon system turn over: the Somali Current reverses, the Great Whirl spins up and decays, Wyrtki jets fire at both inter-monsoon transitions, upwelling blooms flare along Somalia and Oman, and the Bay of Bengal freshens after the rains.</p>
     <h4>Anomaly mode</h4>
-    <p>Toggle <b>Anomaly</b> (<span class="kbd">A</span>) to render every field as a departure from its own annual mean on a diverging scale — the fastest way to see what the season is actually doing.</p>
+    <p>Toggle <b>Anomaly</b> (<span class="kbd">N</span>) to render every field as a departure from its own annual mean on a diverging scale — the fastest way to see what the season is actually doing.</p>
     <h4>Controls</h4>
     <p><span class="kbd">drag</span> orbit · <span class="kbd">right-drag</span> pan · <span class="kbd">scroll</span> zoom · <span class="kbd">click</span> a platform to inspect<br/>
-    <span class="kbd">Space</span> play/pause · <span class="kbd">←</span><span class="kbd">→</span> pentad · <span class="kbd">[</span><span class="kbd">]</span> depth · <span class="kbd">1–5</span> variables · <span class="kbd">A</span> anomaly · <span class="kbd">/</span> search · <span class="kbd">G</span> tour</p>
+    <span class="kbd">Space</span> play/pause · <span class="kbd">←</span><span class="kbd">→</span> pentad · <span class="kbd">[</span><span class="kbd">]</span> depth · <span class="kbd">1–5</span> variables · <span class="kbd">N</span> anomaly · <span class="kbd">/</span> search · <span class="kbd">G</span> tour</p>
+    <h4>Panning &amp; recentring</h4>
+    <p>The <b>pan button</b> under the compass arms drag-to-pan: click it once and the left mouse button moves the map instead of orbiting it (right button still orbits). Click again, or press <span class="kbd">Esc</span>, to go back to orbiting. You can also nudge the centre with <b>Shift</b>+arrows, where the step scales with zoom so one nudge always covers the same share of the screen.</p>
+    <h4>Creative-mode flight</h4>
+    <p><b>Always live</b> — nothing to arm. <span class="kbd">W</span><span class="kbd">A</span><span class="kbd">S</span><span class="kbd">D</span> moves across the basin, <span class="kbd">Q</span>/<span class="kbd">E</span> drop and lift the view, and holding <span class="kbd">Shift</span> sprints. Speed scales with zoom, so the same keys inch along up close and cover the whole basin from far out. Direction is relative to where you are looking, so <span class="kbd">W</span> is always “away from you” whatever the bearing.</p>
+    <p><span class="kbd">WASD</span> move · <span class="kbd">Q</span>/<span class="kbd">E</span> height · <span class="kbd">Shift</span> sprint · <span class="kbd">Shift</span>+<span class="kbd">←</span><span class="kbd">→</span><span class="kbd">↑</span><span class="kbd">↓</span> nudge · <span class="kbd">V</span> drag-to-pan · the compass resets the view</p>
     <h4>Technology</h4>
     <p>Three.js WebGL2 volumetrics &amp; GPU field shaders · real ETOPO bathymetry grid · marching-cubes isosurfaces · CPU particle advection for currents · zero client-side install. Swapping in real NetCDF/OPeNDAP endpoints changes no UI code.</p>
     <h4>Prototype notice</h4>
