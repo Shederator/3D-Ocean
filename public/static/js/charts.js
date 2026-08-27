@@ -694,8 +694,10 @@ export function drawForecastIntensity(canvas, { past = [], fc = [], verify = [] 
   line(verify.length ? [past[past.length - 1], ...verify] : [], 'rgba(255,255,255,0.55)', 1.2);
   line(fc, '#d98a6a', 2, [5, 3]);
   ctx.strokeStyle = AXIS; ctx.strokeRect(padL, padT, pw, ph);
-  ctx.fillStyle = TXT; ctx.textAlign = 'left'; ctx.fillText(`${t0} h`, padL, h - 5);
-  ctx.textAlign = 'center'; ctx.fillText('analysis', X(0), h - 5);
+  ctx.fillStyle = TXT;
+  if (t0 < 0) { ctx.textAlign = 'left'; ctx.fillText(`${t0} h`, padL, h - 5); }
+  ctx.textAlign = t0 < 0 ? 'center' : 'left';
+  ctx.fillText('analysis', t0 < 0 ? X(0) : padL, h - 5);
   ctx.textAlign = 'right'; ctx.fillText(`+${t1} h`, padL + pw, h - 5);
   ctx.fillText('kt', padL + pw - 4, padT + 11);
 }
@@ -790,4 +792,80 @@ export function drawRiskStrip(canvas, risk, ticks, current, { height = 92 } = {}
   ctx.beginPath(); ctx.moveTo(cx, plotY - 2); ctx.lineTo(cx, plotY + plotH + 2); ctx.stroke();
   ctx.fillStyle = '#fff';
   ctx.beginPath(); ctx.arc(cx, Yr(risk[Math.round(current)] || 0), 2.8, 0, 7); ctx.fill();
+}
+
+/**
+ * Annual formation-probability strip: 73-pentad calibrated P(formation)
+ * curve (solid, filled) with the observed 30-yr formation rate as dots for
+ * honesty, a month axis, and a marker at the current pentad.
+ * prob: Float32Array(73) 0..1; obs: Float32Array(73) 0..1 (per-pentad rate).
+ */
+export function drawProbStrip(canvas, prob, obs, current, { height = 78 } = {}) {
+  const { ctx, w, h } = setupCanvas(canvas, height);
+  const padL = 26, padR = 4;
+  const plotY = 5, plotH = h - 24;
+  const monY = h - 4;
+  const X = p => padL + (p / 72) * (w - padL - padR);
+  ctx.font = FONT;
+
+  const vmax = Math.max(0.25, ...prob, ...(obs || []));
+  const Yr = v => plotY + plotH * (1 - Math.min(1, v / vmax));
+
+  // month axis
+  const MD = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334, 365];
+  const ML = ['J', 'F', 'M', 'A', 'M', 'J', 'J', 'A', 'S', 'O', 'N', 'D'];
+  for (let m = 0; m < 12; m++) {
+    const x0 = X(MD[m] / 5), x1 = X(MD[m + 1] / 5);
+    if (m % 2) { ctx.fillStyle = 'rgba(255,255,255,0.022)'; ctx.fillRect(x0, plotY, x1 - x0, plotH); }
+    ctx.strokeStyle = GRID;
+    ctx.beginPath(); ctx.moveTo(x0, plotY); ctx.lineTo(x0, plotY + plotH); ctx.stroke();
+    ctx.fillStyle = TXT; ctx.textAlign = 'center';
+    ctx.fillText(ML[m], (x0 + x1) / 2, monY);
+  }
+  // probability gridlines + % labels
+  for (const gv of [0.1, 0.2]) {
+    if (gv > vmax) break;
+    ctx.strokeStyle = GRID;
+    ctx.beginPath(); ctx.moveTo(padL, Yr(gv)); ctx.lineTo(w - padR, Yr(gv)); ctx.stroke();
+    ctx.fillStyle = TXT; ctx.textAlign = 'right';
+    ctx.fillText(`${Math.round(gv * 100)}%`, padL - 3, Yr(gv) + 3);
+  }
+
+  // observed 30-yr rate — small dots (ground truth context)
+  if (obs) {
+    ctx.fillStyle = 'rgba(255,255,255,0.42)';
+    for (let p = 0; p < 73; p++) {
+      if (obs[p] <= 0) continue;
+      ctx.beginPath(); ctx.arc(X(p), Yr(obs[p]), 1.6, 0, 7); ctx.fill();
+    }
+  }
+
+  // calibrated probability — filled curve
+  ctx.beginPath();
+  ctx.moveTo(X(0), plotY + plotH);
+  for (let p = 0; p < 73; p++) ctx.lineTo(X(p), Yr(prob[p]));
+  ctx.lineTo(X(72), plotY + plotH);
+  ctx.closePath();
+  const grad = ctx.createLinearGradient(0, plotY, 0, plotY + plotH);
+  grad.addColorStop(0, 'rgba(192,81,56,0.50)');
+  grad.addColorStop(0.55, 'rgba(212,188,92,0.24)');
+  grad.addColorStop(1, 'rgba(127,168,204,0.06)');
+  ctx.fillStyle = grad; ctx.fill();
+  ctx.strokeStyle = 'rgba(217,138,106,0.9)'; ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  for (let p = 0; p < 73; p++) {
+    const x = X(p), y = Yr(prob[p]);
+    p ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
+  }
+  ctx.stroke();
+  ctx.strokeStyle = AXIS;
+  ctx.strokeRect(padL + 0.5, plotY + 0.5, w - padL - padR - 1, plotH - 1);
+
+  // current pentad marker
+  const cx = X(current);
+  ctx.strokeStyle = 'rgba(255,255,255,0.9)'; ctx.lineWidth = 1.4;
+  ctx.beginPath(); ctx.moveTo(cx, plotY - 2); ctx.lineTo(cx, plotY + plotH + 2); ctx.stroke();
+  ctx.fillStyle = '#fff';
+  ctx.beginPath(); ctx.arc(cx, Yr(prob[Math.round(current)] || 0), 2.8, 0, 7); ctx.fill();
+  ctx.textAlign = 'left'; ctx.fillStyle = TXT;
 }

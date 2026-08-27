@@ -2,7 +2,7 @@
 <html>
 <head>
 <meta charset="utf-8" />
-<title>predict.js backtest harness</title>
+<title>predict.js verification harness</title>
 <script type="importmap">
 { "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.160.1/build/three.module.js" } }
 </script>
@@ -19,47 +19,63 @@ try {
   await Promise.all([Bathy.load(), loadRealData()]);
   log('data loaded');
   const P = await import('/static/js/predict.js');
-  const j = await (await fetch('/static/data/samples/ibtracs_ni_real_tracks.json')).json();
-  P.initPredict(j.storms.filter(s => s.track.length > 6));
-  log('storms: ' + P.stormsIndexed().map(s => s.name).join(', '));
+  const [tr, gn] = await Promise.all([
+    fetch('/static/data/samples/ibtracs_ni_real_tracks.json').then(r => r.json()),
+    fetch('/static/data/samples/ibtracs_ni_genesis_1995_2024.json').then(r => r.json())
+  ]);
+  P.initPredict(tr.storms.filter(s => s.track.length > 6), gn);
+  log('storms (steering/backtest): ' + P.stormsIndexed().length + ' · genesis events (calibration): ' + P.genesisCatalog().length);
 
-  // active storms across the year
-  let activePentads = 0;
-  for (let p = 0; p < 73; p++) if (P.activeStormsAt(p).length) activePentads++;
-  log('pentads with an active storm: ' + activePentads + '/73');
-
-  // live forecast at MOCHA mid-life (May ~13 = doy 133 → pentad 26)
-  const act = P.activeStormsAt(26);
-  log('active @pentad 26: ' + act.map(a => a.storm.name + ' aIdx=' + a.aIdx).join(', '));
-  if (act.length) {
-    const fc = P.forecastFrom(act[0].storm, act[0].aIdx, P.backtestConeRadii());
-    log('forecast pts: ' + fc.track.length + ' verify pts: ' + fc.verify.length);
-    log('analysis: ' + JSON.stringify(fc.analysis));
-    log('t+24: ' + JSON.stringify(fc.track.find(p => p.tau_h === 24)));
-    log('t+48: ' + JSON.stringify(fc.track.find(p => p.tau_h === 48)));
-    const surge = P.surgeEstimate(fc);
-    log('surge: ' + JSON.stringify(surge));
+  // formation probability across the year — must be bimodal & calibrated
+  let hiP = 0, hiPent = 0, sysPentads = 0;
+  const cone = P.backtestConeRadii();
+  for (let p = 0; p < 73; p++) {
+    const bs = P.basinOutlook(p);
+    const m = Math.max(...bs.map(b => b.prob));
+    if (m > hiP) { hiP = m; hiPent = p; }
+    if (P.prognosticSystemsAt(p, cone).length) sysPentads++;
   }
+  log(`max P(formation)=${(hiP * 100).toFixed(0)}% @pentad ${hiPent} · pentads with a predicted system: ${sysPentads}/73`);
+  if (hiP < 0.08 || hiP > 0.95) throw new Error('formation probability out of plausible range');
+  if (sysPentads < 4 || sysPentads > 60) throw new Error('predicted-system seasonality implausible: ' + sysPentads);
 
-  // backtest
-  const t0 = performance.now();
+  // prognostic systems at the peak pentad
+  const sys = P.prognosticSystemsAt(hiPent, cone);
+  log('systems @peak pentad: ' + sys.map(s =>
+    `${s.id} ${s.basinName} P=${s.probPct}% seed=${s.seed.lon},${s.seed.lat} peak=${Math.round(s.peak.wind_kt)}kt@+${s.peak.tau_h}h` +
+    (s.surge ? ` landfall+${s.surge.landfall.tau_h}h surge ${s.surge.surgeM}m` : ' no landfall')).join(' | '));
+  if (!sys.length) throw new Error('no system at the annual probability peak');
+  if (!(sys[0].track.length >= 8)) throw new Error('predicted track too short');
+
+  // track/intensity backtest on 47 real storms
+  let t0 = performance.now();
   const bt = P.runBacktest();
-  log('backtest ran in ' + Math.round(performance.now() - t0) + ' ms, n(24h)=' + bt.table[24].n);
+  log(`track backtest: ${bt.points} forecasts, ${bt.storms} storms ${bt.seasons} in ${Math.round(performance.now() - t0)} ms`);
   for (const t of bt.taus) {
     const r = bt.table[t];
     if (r.trackKm == null) continue;
-    log(`+${t}h  model ${r.trackKm.toFixed(0)} km | persist ${r.persistKm.toFixed(0)} km | IMD ${bt.imd[t]} km | VmaxMAE ${r.intMAE.toFixed(1)} kt (pers ${r.persistMAE.toFixed(1)})`);
+    log(`  +${t}h  model ${r.trackKm.toFixed(0)} km | persist ${r.persistKm.toFixed(0)} km | IMD ${bt.imd[t]} km | VmaxMAE ${r.intMAE.toFixed(1)} kt (pers ${r.persistMAE.toFixed(1)})`);
   }
-  log('genesis: ' + bt.genesis.map(g => `${g.name}:${g.pct}%`).join(' '));
+  if (!(bt.table[48].trackKm < bt.table[48].persistKm)) throw new Error('model does not beat persistence at +48h');
+  if (!(bt.table[72].trackKm < bt.table[72].persistKm)) throw new Error('model does not beat persistence at +72h');
 
-  // env indices at a monsoon pentad & risk strip
+  // genesis backtest (leave-one-year-out, 30 years)
+  t0 = performance.now();
+  const g = P.genesisBacktest();
+  log(`genesis backtest: ${g.cells} cells ${g.years}, ${g.events} events in ${Math.round(performance.now() - t0)} ms`);
+  log(`  Brier skill vs climo: ${(g.bss * 100).toFixed(1)}% · capture(top-quartile): ${(g.captureTopQuartile * 100).toFixed(0)}%`);
+  for (const r of g.reliability) log(`  bin ${r.bin}: n=${r.n} forecast ${(r.forecast * 100).toFixed(1)}% observed ${(r.observed * 100).toFixed(1)}%`);
+  if (!(g.bss > 0)) throw new Error('genesis probability has NO skill vs climatology');
+  if (!(g.captureTopQuartile > 0.5)) throw new Error('top-quartile capture below 50%');
+
+  // env indices + strip
   const env = P.envIndices(40);
   log('env@40: mhw=' + env.mhw.max.toFixed(2) + ' bleach=' + env.bleach.worst.hotspot + '@' + env.bleach.worst.name +
-      ' upw=' + env.upwelling.strength.toFixed(1) + ' habRatio=' + env.hab.ratio.toFixed(2) + ' omzTop=' + env.omz.topM);
+      ' habRatio=' + env.hab.ratio.toFixed(2) + ' omzTop=' + env.omz.topM);
   const strip = P.annualRiskStrip();
   const mx = Math.max(...strip.risk), argmax = strip.risk.indexOf(mx);
-  log('risk strip: max=' + mx.toFixed(2) + ' @pentad ' + argmax + ' ticks=' + strip.ticks.map(t => t.name + '@' + t.pentad).join(' '));
-  log('ALL TESTS DONE');
+  log('prob strip: max=' + (mx * 100).toFixed(0) + '% @pentad ' + argmax);
+  log('ALL TESTS PASSED');
 } catch (e) {
   log('FAIL: ' + e.stack);
 }

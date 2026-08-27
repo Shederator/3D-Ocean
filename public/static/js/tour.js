@@ -75,7 +75,7 @@ export function createTour(state, actions) {
     },
     {
       title: 'Hazard & Prediction console',
-      text: 'Press <span class="kbd">H</span> for the <b>disaster-management view</b>: real <b>IBTrACS best tracks</b> (MOCHA, BIPARJOY, MICHAUNG, REMAL…), a retrospective forecast of MOCHA with the real IMD 2023 <b>cone of uncertainty</b>, the <b>Tropical Cyclone Heat Potential</b> overlay showing the ocean energy available to storms, plus auto-generated <b>marine-heatwave, upwelling and swell advisories</b> for the current pentad.',
+      text: 'Press <span class="kbd">H</span> for the <b>disaster-management view</b>: the engine reads the real ocean state at the selected timestamp and issues its own <b>cyclone formation probability</b> (calibrated on 30 years of real IBTrACS events), seeds <b>predicted systems</b> with a +120 h track, intensity, landfall &amp; surge forecast, and generates <b>marine-heatwave, bleaching, HAB, hypoxia and swell advisories</b> — every component backtested against real storms (open Verification in the panel).',
       pos: 'left',
       action: () => { actions.openHazards(); document.getElementById('btn-hazard')?.classList.add('active'); actions.flyTo(88, 12, 60, 1600); }
     },
