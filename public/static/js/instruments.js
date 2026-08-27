@@ -29,8 +29,27 @@ function pentadOfISO(iso) {
   return Math.max(0, Math.min(TIME.steps - 1, Math.floor(doy / TIME.stepDays)));
 }
 
+/** Precompute a sorted, timestamped fix list for playback interpolation.
+ *  ONLY real GPS fixes enter this list — no synthetic positions, ever. */
+export function refreshFixes(inst) {
+  inst._fixes = timedFixes(inst.kind === 'glider' ? inst.track : inst.trajectory,
+    inst.kind === 'glider' ? 't' : 'time');
+}
+
+function timedFixes(list, tKey = 'time') {
+  const out = [];
+  for (const p of list || []) {
+    const t = Date.parse(p[tKey] || p.t);
+    if (isFinite(t) && isFinite(p.lon) && isFinite(p.lat)) {
+      out.push({ t, lon: p.lon, lat: p.lat, cycle: p.cycle, d: p.d });
+    }
+  }
+  out.sort((a, b) => a.t - b.t);
+  return out;
+}
+
 function mapArgo(rec, i) {
-  const traj = (rec.trajectory || []).map(p => ({ lon: p.lon, lat: p.lat, cycle: p.cycle }));
+  const traj = (rec.trajectory || []).map(p => ({ lon: p.lon, lat: p.lat, cycle: p.cycle, time: p.time }));
   return {
     kind: 'argo',
     id: rec.wmo, wmo: rec.wmo,
@@ -44,6 +63,7 @@ function mapArgo(rec, i) {
     timeIdx: pentadOfISO(rec.time), time: new Date(rec.time),
     profile: rec.profile,
     trajectory: traj.length ? traj : [{ lon: rec.lon, lat: rec.lat, cycle: rec.cycle }],
+    _fixes: timedFixes(rec.trajectory),
     battery: null,
     qc: rec.qc || 'GDAC real-time QC',
     dataMode: rec.dataMode || 'R (real-time)',
@@ -52,7 +72,7 @@ function mapArgo(rec, i) {
 }
 
 function mapGlider(rec, i) {
-  const track = (rec.track || []).map(p => ({ lon: p.lon, lat: p.lat, d: p.d }));
+  const track = (rec.track || []).map(p => ({ lon: p.lon, lat: p.lat, d: p.d, t: p.t }));
   return {
     kind: 'glider',
     id: rec.id, label: rec.id.split('-')[0].toUpperCase(),
@@ -65,6 +85,7 @@ function mapGlider(rec, i) {
     timeIdx: pentadOfISO(rec.time), time: new Date(rec.time),
     speed: null,
     track: track.length ? track : [{ lon: rec.lon, lat: rec.lat, d: 0 }],
+    _fixes: timedFixes(rec.track, 't'),
     profile: rec.profile,
     battery: null,
     qc: rec.qc || 'DAC QC',
@@ -87,6 +108,7 @@ function mapMooring(rec, i) {
     hasBGC: false,
     timeIdx: pentadOfISO(rec.time), time: new Date(rec.time),
     profile: rec.profile,
+    series: rec.series || null,   // real monthly-mean T/S profiles (OSMC GTS, 365 d)
     qc: rec.qc || 'GTS real-time',
     dataMode: 'R (real-time)',
     source: rec.source
@@ -156,7 +178,8 @@ export async function refreshFleet() {
           have.lon = rec.lon; have.lat = rec.lat;
           have.time = t; have.cycle = rec.cycle;
           have.timeIdx = pentadOfISO(rec.time);
-          have.trajectory = [...(have.trajectory || []), { lon: rec.lon, lat: rec.lat, cycle: rec.cycle }].slice(-40);
+          have.trajectory = [...(have.trajectory || []), { lon: rec.lon, lat: rec.lat, cycle: rec.cycle, time: rec.time }].slice(-40);
+          have._fixes = timedFixes(have.trajectory);   // keep playback interpolation current
           have.needsHydration = true;              // profile is now one cycle stale
           moved++;
         }
@@ -173,6 +196,96 @@ export async function refreshFleet() {
     if (Fleet.meta) Fleet.meta.liveSync = { at: obs.generated, moved, added };
     return Fleet;
   } catch { return null; }
+}
+
+// ===========================================================================
+// PLAYBACK INTEGRATION — platform state at any pentad of the animation year.
+// Positions/profiles come ONLY from real fixes and real reported series;
+// when the playback date falls outside a platform's observed window the
+// marker HOLDS at its nearest real fix and is flagged (held: 'pre'|'post')
+// so the UI can dim it and say so. Nothing is extrapolated or invented.
+// ===========================================================================
+const DAY = 86400000;
+const doyOf = (ms) => {
+  const d = new Date(ms);
+  return (Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()) -
+          Date.UTC(d.getUTCFullYear(), 0, 1)) / DAY;
+};
+
+/**
+ * Where was this platform at playback pentad `stepIdx`?
+ * The pentad's month/day is projected onto the years the platform actually
+ * reported (newest matching year wins), then linearly interpolated between
+ * the two bracketing REAL GPS fixes.
+ * Returns { lon, lat, time, cycle, held, frac } — `time` is the REAL instant
+ * being displayed (may belong to a previous year; the UI labels it honestly).
+ */
+export function positionAt(inst, stepIdx) {
+  const fixes = inst._fixes;
+  if (!fixes || fixes.length < 2) {
+    return { lon: inst.lon, lat: inst.lat, time: inst.time, cycle: inst.cycle, held: 'static', frac: 0 };
+  }
+  const target = timeOfStep(stepIdx);
+  const first = fixes[0].t, last = fixes[fixes.length - 1].t;
+  // candidate real instants with the target's month/day, newest year first
+  const y0 = new Date(first).getUTCFullYear(), y1 = new Date(last).getUTCFullYear();
+  let at = null;
+  for (let y = y1; y >= y0; y--) {
+    const cand = Date.UTC(y, target.getUTCMonth(), target.getUTCDate());
+    if (cand >= first && cand <= last) { at = cand; break; }
+  }
+  if (at === null) {
+    // playback date falls outside the platform's observed season — hold at
+    // the endpoint whose day-of-year is circularly closest
+    const td = doyOf(target.getTime());
+    const circ = (ms) => { const x = Math.abs(doyOf(ms) - td); return Math.min(x, 365 - x); };
+    const useFirst = circ(first) <= circ(last);
+    const f = useFirst ? fixes[0] : fixes[fixes.length - 1];
+    return { lon: f.lon, lat: f.lat, time: new Date(f.t), cycle: f.cycle,
+             held: useFirst ? 'pre' : 'post', frac: useFirst ? 0 : fixes.length - 1 };
+  }
+  let lo = 0, hi = fixes.length - 1;
+  while (hi - lo > 1) { const m = (lo + hi) >> 1; if (fixes[m].t <= at) lo = m; else hi = m; }
+  const a = fixes[lo], b = fixes[hi];
+  const w = b.t > a.t ? (at - a.t) / (b.t - a.t) : 0;
+  return {
+    lon: a.lon + (b.lon - a.lon) * w,
+    lat: a.lat + (b.lat - a.lat) * w,
+    time: new Date(at),
+    cycle: w < 0.5 ? a.cycle : b.cycle,
+    held: null,
+    frac: lo + w
+  };
+}
+
+/**
+ * Real observed profile matching the playback pentad — currently RAMA
+ * moorings carry a 365-day monthly-mean T/S series (OSMC GTS). Returns
+ * { profile, label, note } or null when the platform has no time series
+ * (the latest real profile is then shown, labelled with its true date).
+ */
+export function profileAtTime(inst, stepIdx) {
+  if (inst.kind !== 'mooring' || !inst.series?.length) return null;
+  const target = timeOfStep(stepIdx);
+  const mm = target.getUTCMonth();          // 0..11
+  let best = null, bestScore = Infinity;
+  for (const s of inst.series) {
+    const [sy, sm] = s.t.split('-').map(Number);
+    const dm0 = Math.abs((sm - 1) - mm);
+    const dm = Math.min(dm0, 12 - dm0);     // circular month distance
+    const score = dm * 100 - sy;            // month match dominates; newer year wins
+    if (score < bestScore) { bestScore = score; best = s; }
+  }
+  if (!best) return null;
+  const exact = Number(best.t.split('-')[1]) - 1 === mm;
+  return {
+    profile: best.profile,
+    label: best.t,
+    exactMonth: exact,
+    note: exact
+      ? `Real ${best.t} monthly-mean subsurface T/S (GTS reports via OSMC)`
+      : `Nearest real reported month (${best.t}) — no GTS reports for this calendar month`
+  };
 }
 
 export function profileStats(inst) {

@@ -14,7 +14,7 @@ import {
 } from './ocean-model.js';
 import { PALETTES, cmapCSS, drawColorbar } from './colormaps.js';
 import { Bathy, PLACES } from './bathy.js';
-import { Fleet, profileStats } from './instruments.js';
+import { Fleet, profileStats, positionAt, profileAtTime } from './instruments.js';
 import { drawProfile, drawTS, drawMisfit, drawSpark, drawTrackMap } from './charts.js';
 import { downloadCSV, downloadJSON, downloadCanvasPNG } from './export.js';
 
@@ -872,8 +872,19 @@ export function renderInspector(UI, inst) {
 
   const body = UI.$('insp-body');
   const tab = state.inspTab || 'profile';
-  const stats = profileStats(inst);
   const tn = tNorm(state.timeIdx);
+
+  // ---- playback context: where/when is this platform at the timeline date?
+  const pb = inst._playback || ((inst.kind === 'argo' || inst.kind === 'glider')
+    ? positionAt(inst, state.timeIdx) : null);
+  const pbLL = pb ? [pb.lon, pb.lat] : [inst.lon, inst.lat];
+  // RAMA moorings carry a REAL monthly T/S series — show the profile of the
+  // month under the playback cursor, honestly labelled with its true month.
+  const seriesHit = profileAtTime(inst, state.timeIdx);
+  const shownProfile = seriesHit ? seriesHit.profile : inst.profile;
+  const stats = profileStats(seriesHit ? { ...inst, profile: shownProfile } : inst);
+  UI.$('insp-sub').textContent =
+    `${km.name} · ${inst.kind === 'argo' ? 'WMO ' + inst.wmo : inst.id} · ${fmtLL(pbLL[0], pbLL[1])}`;
 
   if (!inst.profile || !inst.profile.length) {   // new live float, not yet hydrated
     body.innerHTML = `
@@ -887,11 +898,25 @@ export function renderInspector(UI, inst) {
 
   if (tab === 'profile') {
     const trackPts = inst.trajectory || inst.track || null;
+    // honest time labels: what instant of REAL data is on display right now
+    const obsLabel = seriesHit
+      ? `${seriesHit.label} <small>(monthly mean)</small>`
+      : pb && !pb.held ? `${fmtDateY(pb.time)} <small>(interp. fixes)</small>`
+      : pb && pb.held !== 'static' ? `${fmtDateY(pb.time)} <small>(nearest real fix)</small>`
+      : fmtDateY(inst.time);
+    const pbNote = seriesHit
+      ? `<div class="note-box"><i class="fa-solid fa-clock-rotate-left"></i>${seriesHit.note}</div>`
+      : pb && (pb.held === 'pre' || pb.held === 'post')
+        ? `<div class="note-box"><i class="fa-solid fa-anchor"></i>Playback date is outside this platform's real observed window — marker holds at its ${pb.held === 'pre' ? 'first' : 'last'} real GPS fix (${fmtDateY(pb.time)}). Nothing is extrapolated.</div>`
+        : pb && !pb.held
+          ? `<div class="note-box good"><i class="fa-solid fa-route"></i>Position replayed from real GPS fixes${inst.kind === 'argo' ? ` (cycle ${pb.cycle ?? inst.cycle})` : ''} — drift under the timeline cursor is the platform's genuine movement.</div>`
+          : '';
     body.innerHTML = `
       <div class="insp-kv">
-        <div class="kv"><div class="k">Observed</div><div class="v">${fmtDateY(inst.time)}</div></div>
-        <div class="kv"><div class="k">Profile depth</div><div class="v">0–${inst.maxDepth} <small>m</small> · ${inst.profile.length} lvls</div></div>
+        <div class="kv"><div class="k">Showing</div><div class="v">${obsLabel}</div></div>
+        <div class="kv"><div class="k">Profile depth</div><div class="v">0–${shownProfile[shownProfile.length - 1].d} <small>m</small> · ${shownProfile.length} lvls</div></div>
       </div>
+      ${pbNote}
       <div class="stat-strip">
         <div class="stat-cell"><div class="sv">${stats.sst.toFixed(2)}<small>°C</small></div><div class="sk">SST</div></div>
         <div class="stat-cell"><div class="sv">${stats.mld}<small>m</small></div><div class="sk">MLD</div></div>
@@ -930,18 +955,19 @@ export function renderInspector(UI, inst) {
     requestAnimationFrame(() => {
       if (trackPts) {
         drawTrackMap(document.getElementById('ch-map'), {
-          track: trackPts, lon: inst.lon, lat: inst.lat,
+          track: trackPts, lon: pbLL[0], lat: pbLL[1],
           bathyAt: (lo, la) => Bathy.at(lo, la), color: km.color
         });
       }
+      const profDmax = shownProfile[shownProfile.length - 1].d;
       drawProfile(document.getElementById('ch-temp'),
-        [{ data: inst.profile.map(r => [r.T, r.d]), color: '#d98a6a', width: 2.2, dots: true }],
-        { xlabel: '°C', dmax: inst.maxDepth, annotations: [
+        [{ data: shownProfile.map(r => [r.T, r.d]), color: '#d98a6a', width: 2.2, dots: true }],
+        { xlabel: '°C', dmax: profDmax, annotations: [
           { depth: stats.mld, label: 'MLD', color: 'rgba(127,168,204,0.85)' },
           { depth: stats.tcd, label: 'thermocline', color: 'rgba(212,188,92,0.85)' }] });
       drawProfile(document.getElementById('ch-sal'),
-        [{ data: inst.profile.filter(r => r.S != null).map(r => [r.S, r.d]), color: '#6fb894', width: 2.2, dots: true }],
-        { xlabel: 'PSU', dmax: inst.maxDepth });
+        [{ data: shownProfile.filter(r => r.S != null).map(r => [r.S, r.d]), color: '#6fb894', width: 2.2, dots: true }],
+        { xlabel: 'PSU', dmax: profDmax });
       if (inst.hasBGC) {
         const bgc = inst.profile.filter(r => r.chl !== undefined);
         const bgcMax = Math.min(1000, inst.maxDepth);
@@ -979,8 +1005,11 @@ export function renderInspector(UI, inst) {
       };
     });
   } else if (tab === 'compare') {
-    const rowsT = inst.profile.map(r => ({ d: r.d, misfit: r.T - tempF(inst.lon, inst.lat, r.d, tn) }));
-    const rowsS = inst.profile.filter(r => r.S != null).map(r => ({ d: r.d, misfit: r.S - salF(inst.lon, inst.lat, r.d, tn) }));
+    // co-locate the model column at the platform's PLAYBACK position and
+    // pentad; compare against the profile matching the playback month
+    const [cLon, cLat] = pbLL;
+    const rowsT = shownProfile.map(r => ({ d: r.d, misfit: r.T - tempF(cLon, cLat, r.d, tn) }));
+    const rowsS = shownProfile.filter(r => r.S != null).map(r => ({ d: r.d, misfit: r.S - salF(cLon, cLat, r.d, tn) }));
     const rmseT = Math.sqrt(rowsT.reduce((s, r) => s + r.misfit ** 2, 0) / rowsT.length);
     const rmseS = rowsS.length ? Math.sqrt(rowsS.reduce((s, r) => s + r.misfit ** 2, 0) / rowsS.length) : NaN;
     const bias = rowsT.reduce((s, r) => s + r.misfit, 0) / rowsT.length;
@@ -1008,18 +1037,19 @@ export function renderInspector(UI, inst) {
       <div class="note-box good"><i class="fa-solid fa-circle-check"></i>${rmseT < 0.35 ? 'Model column agrees closely with this profile — innovations within assimilation tolerance.' : 'Noticeable misfit in the thermocline — this profile would materially correct the analysis.'}</div>
     `;
     requestAnimationFrame(() => {
-      const modelT = inst.profile.map(r => [tempF(inst.lon, inst.lat, r.d, tn), r.d]);
-      const obsS = inst.profile.filter(r => r.S != null);
-      const modelS = obsS.map(r => [salF(inst.lon, inst.lat, r.d, tn), r.d]);
+      const cmpDmax = shownProfile[shownProfile.length - 1].d;
+      const modelT = shownProfile.map(r => [tempF(cLon, cLat, r.d, tn), r.d]);
+      const obsS = shownProfile.filter(r => r.S != null);
+      const modelS = obsS.map(r => [salF(cLon, cLat, r.d, tn), r.d]);
       drawProfile(document.getElementById('ch-cmp-t'),
         [{ data: modelT, color: '#7fa8cc', width: 2, dash: [5, 4] },
-         { data: inst.profile.map(r => [r.T, r.d]), color: '#d98a6a', width: 2.2 }],
-        { xlabel: '°C', dmax: inst.maxDepth });
+         { data: shownProfile.map(r => [r.T, r.d]), color: '#d98a6a', width: 2.2 }],
+        { xlabel: '°C', dmax: cmpDmax });
       drawMisfit(document.getElementById('ch-mis-t'), rowsT, { unit: '°C', minScale: 0.3 });
       drawProfile(document.getElementById('ch-cmp-s'),
         [{ data: modelS, color: '#7fa8cc', width: 2, dash: [5, 4] },
          { data: obsS.map(r => [r.S, r.d]), color: '#6fb894', width: 2.2 }],
-        { xlabel: 'PSU', dmax: inst.maxDepth });
+        { xlabel: 'PSU', dmax: cmpDmax });
     });
   } else if (tab === 'ts') {
     const tsRows = inst.profile.filter(r => r.S != null && r.sigma != null);

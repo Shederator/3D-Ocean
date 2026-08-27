@@ -105,6 +105,30 @@ export function decodeAtlas(int16, scale, offset) {
   return f;
 }
 
+/**
+ * Decode a per-block int8 atlas (grid_meta_v3 encoding) into the SAME
+ * Float32Array layout the int16 path produces. Each (blockRow, blockCol)
+ * tile of blkH×blkW carries its own scale/offset — this is what makes the
+ * 4× smaller payload possible with no loss of scientific precision
+ * (each tile spans one month × one depth level, a small physical range).
+ *   value = q * scales[r*nBlkCols + c] + offsets[r*nBlkCols + c]
+ */
+export function decodeAtlasI8(int8, scales, offsets, blkH, blkW, nBlkRows, nBlkCols) {
+  const W = nBlkCols * blkW;
+  const f = new Float32Array(int8.length);
+  for (let r = 0; r < nBlkRows; r++) {
+    for (let c = 0; c < nBlkCols; c++) {
+      const s = scales[r * nBlkCols + c], o = offsets[r * nBlkCols + c];
+      const y0 = r * blkH, x0 = c * blkW;
+      for (let y = 0; y < blkH; y++) {
+        let idx = (y0 + y) * W + x0;
+        for (let x = 0; x < blkW; x++, idx++) f[idx] = int8[idx] * s + o;
+      }
+    }
+  }
+  return f;
+}
+
 function depthBracket(d) {
   if (d <= DEPTHS[0]) return [0, 0, 0];
   const n = DEPTHS.length;

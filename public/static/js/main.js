@@ -6,7 +6,7 @@ import {
   VARIABLES, VAR_INDEX, TIME, tNorm, fieldSampleJS, toGeo, ANOM_PALETTE, DOMAIN, loadRealData
 } from './ocean-model.js';
 import { Bathy } from './bathy.js';
-import { buildFleet, refreshFleet, Fleet } from './instruments.js';
+import { buildFleet, refreshFleet, refreshFixes, Fleet } from './instruments.js';
 import { Scene } from './scene.js';
 import { Fields } from './fields.js';
 import { Particles } from './particles.js';
@@ -125,10 +125,18 @@ const actions = {
     const tn = tNorm(state.timeIdx);
     Fields.setTime(tn);
     Particles.setTime(tn);
+    Markers.setTime(state.timeIdx);   // platforms move along their REAL fixes
     if (state.mode === 'iso') state.isoDirty = true;
     refreshTimeUI(UI);
     refreshStats(UI);
-    if (state.selected && state.inspTab === 'compare') renderInspector(UI, state.selected);
+    if (state.selected) {
+      // keep the inspector honest during playback (throttled while playing)
+      const now = performance.now();
+      if (!state.playing || now - (state._inspAt || 0) > 400) {
+        state._inspAt = now;
+        renderInspector(UI, state.selected);
+      }
+    }
     if (!state.playing) { Analysis.refresh(); Hazard.onTimeChange(); }
   },
   /** Step by n pentads, wrapping around the year */
@@ -411,6 +419,8 @@ async function hydrateProfile(inst) {
     // 1) drift trajectory backfill — independent of profile freshness
     if (Array.isArray(p.trajectory) && p.trajectory.length > (inst.trajectory?.length || 0)) {
       inst.trajectory = p.trajectory.map(q => ({ lon: q.lon, lat: q.lat, cycle: q.cycle, time: q.time }));
+      refreshFixes(inst);                      // playback interpolation stays real
+      Markers.applyTimeTo(inst, state.timeIdx);
       changed = true;
     }
     // 2) profile swap only when the live cycle is genuinely newer
@@ -452,14 +462,19 @@ function restoreFromHash() {
 // ------------------------------------------------------------------ boot
 async function boot() {
   try {
-    bootStatus('Loading real bathymetry (ETOPO grid)…', 8);
-    await Bathy.load();
-
-    bootStatus('Loading real ocean climatology (WOA23 · GODAS · MODIS)…', 18);
-    await loadRealData();
-
-    bootStatus('Loading real observation fleet (Argo GDAC · Glider DAC · RAMA)…', 30);
-    await buildFleet();
+    // All three real datasets stream IN PARALLEL — bathymetry, the packed
+    // climatology atlases (int8+gzip, ~5 MB total) and the observation fleet.
+    bootStatus('Streaming real data — ETOPO · WOA23 · GODAS · MODIS · Argo GDAC · RAMA…', 10);
+    let loaded = 0;
+    const tick = (label) => {
+      loaded++;
+      bootStatus(label, 10 + loaded * 10);
+    };
+    await Promise.all([
+      Bathy.load().then(() => tick('Real bathymetry ready (ETOPO)')),
+      loadRealData().then(() => tick('Real climatology atlases ready (WOA23 · GODAS · MODIS)')),
+      buildFleet().then(() => tick('Real observation fleet ready (Argo · gliders · RAMA · CTD)'))
+    ]);
 
     bootStatus('Building 3D scene — terrain & water…', 45);
     const canvas = document.getElementById('gl');

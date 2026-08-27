@@ -15,7 +15,7 @@
 // loadRealData() must resolve before any sampler is called (main.js boot).
 // ============================================================================
 import {
-  GRID, DEPTHS, buildChlLUT, decodeAtlas, createSampler,
+  GRID, DEPTHS, buildChlLUT, decodeAtlas, decodeAtlasI8, createSampler,
   FIELD_GLSL as CORE_GLSL, LUT_N
 } from './grid-core.js';
 
@@ -47,6 +47,20 @@ export const TIME = {
   nowIndex: Math.max(0, Math.min(72, Math.floor(_doy / 5))),  // today's pentad
   wallClock: _now.toISOString()
 };
+/** Cloudflare Workers freeze Date.now() at 0 during module init, so TIME
+ *  computed at import time reads 1970 inside the Worker isolate. The API
+ *  calls this at request time (when the clock is real) to fix the labels. */
+export function refreshTimeNow() {
+  const n = new Date();
+  const y = n.getUTCFullYear();
+  if (y === TIME.year) return TIME;
+  TIME.year = y;
+  TIME.start = Date.UTC(y, 0, 1);
+  const doy = Math.floor((Date.UTC(y, n.getUTCMonth(), n.getUTCDate()) - TIME.start) / 86400000);
+  TIME.nowIndex = Math.max(0, Math.min(72, Math.floor(doy / 5)));
+  TIME.wallClock = n.toISOString();
+  return TIME;
+}
 export function timeOfStep(i) { return new Date(TIME.start + i * TIME.stepDays * 86400000); }
 export function endOfStep(i) { return new Date(TIME.start + (i * TIME.stepDays + 4) * 86400000); }
 /** Normalized year phase (0 = 1 Jan, 1 = 31 Dec) at the centre of pentad i */
@@ -135,13 +149,48 @@ async function fetchBin(url) {
   return new Int16Array(await r.arrayBuffer());
 }
 
-/**
- * Load the packed real-data atlases + metadata. base = URL prefix of the
- * static data directory (default works for the browser; the Worker passes
- * an absolute URL).
- */
-export async function loadRealData(base = '/static/data/real') {
-  if (REAL.ready) return REAL;
+/** Fetch a pre-gzipped asset and inflate it with the native
+ *  DecompressionStream (browser AND Cloudflare Workers). Detects the gzip
+ *  magic bytes so a server that already inflated the body (Content-Encoding
+ *  handling) still works. */
+async function fetchGzI8(url) {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(`fetch ${url}: ${r.status}`);
+  const raw = await r.arrayBuffer();
+  const u8 = new Uint8Array(raw);
+  if (u8.length > 2 && u8[0] === 0x1f && u8[1] === 0x8b) {
+    const ds = new DecompressionStream('gzip');
+    const buf = await new Response(new Blob([raw]).stream().pipeThrough(ds)).arrayBuffer();
+    return new Int8Array(buf);
+  }
+  return new Int8Array(raw);   // server inflated it transparently
+}
+
+// v3 fast path: per-block int8 atlases, pre-gzipped (≈5 MB total transfer
+// instead of 19.5 MB) — decompressed natively, decoded to the exact same
+// Float32 layout. Falls back to the v2 int16 atlases automatically.
+async function loadV3(base) {
+  const mr = await fetch(`${base}/grid_meta_v3.json`);
+  if (!mr.ok) throw new Error('v3 meta unavailable');
+  if (typeof DecompressionStream === 'undefined') throw new Error('no DecompressionStream');
+  const meta = await mr.json();
+  const g = meta.grid;
+  const names = ['temp', 'sal', 'oxy', 'u', 'v'];
+  const bins = await Promise.all([
+    ...names.map(n => fetchGzI8(`${base}/${n}.i8.bin.gz`)),
+    fetchGzI8(`${base}/chl.i8.bin.gz`)
+  ]);
+  const bufs = {};
+  names.forEach((n, i) => {
+    const vm = meta.vars[n];
+    bufs[n] = decodeAtlasI8(bins[i], vm.scales, vm.offsets, g.ny, g.nx, g.months, g.nz);
+  });
+  const cm = meta.chl;
+  const chlData = decodeAtlasI8(bins[names.length], cm.scales, cm.offsets, cm.ny, cm.nx, cm.months, 1);
+  return { meta, bufs, cm, chlData };
+}
+
+async function loadV2(base) {
   const meta = await (await fetch(`${base}/grid_meta.json`)).json();
   const names = ['temp', 'sal', 'oxy', 'u', 'v'];
   const bins = await Promise.all([
@@ -151,16 +200,34 @@ export async function loadRealData(base = '/static/data/real') {
   const bufs = {};
   names.forEach((n, i) => {
     const { scale, offset } = meta.vars[n];
-    bufs[n] = decodeAtlas(bins[i], scale, offset);
+    bufs[n] = decodeAtlas(bins[i], meta.vars[n].scale, meta.vars[n].offset);
   });
   const cm = meta.chl;
   const chlData = decodeAtlas(bins[names.length], cm.scale, cm.offset); // log10 values
+  return { meta, bufs, cm, chlData };
+}
+
+/**
+ * Load the packed real-data atlases + metadata. base = URL prefix of the
+ * static data directory (default works for the browser; the Worker passes
+ * an absolute URL).
+ */
+export async function loadRealData(base = '/static/data/real') {
+  if (REAL.ready) return REAL;
+  let pack;
+  try {
+    pack = await loadV3(base);
+    REAL.encoding = 'i8-blocks+gzip (v3, ~5 MB transfer)';
+  } catch (e) {
+    pack = await loadV2(base);
+    REAL.encoding = 'int16 (v2 fallback)';
+  }
   const lut = buildChlLUT();
-  REAL.meta = meta;
-  REAL.atlases = bufs;
-  REAL.chl = { data: chlData, meta: cm, lut };
+  REAL.meta = pack.meta;
+  REAL.atlases = pack.bufs;
+  REAL.chl = { data: pack.chlData, meta: pack.cm, lut };
   REAL.lut = lut;
-  REAL.sampler = createSampler(bufs, REAL.chl);
+  REAL.sampler = createSampler(pack.bufs, REAL.chl);
   REAL.ready = true;
   return REAL;
 }

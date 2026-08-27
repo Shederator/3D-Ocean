@@ -17,10 +17,15 @@ import { Hono } from 'hono'
 // between the browser and this Worker.
 // @ts-ignore — plain JS module without types
 import {
-  DOMAIN, TIME, VARIABLES, timeOfStep, tNorm, fieldValue, tempF, loadRealData, REAL
+  DOMAIN, TIME, VARIABLES, timeOfStep, tNorm, fieldValue, tempF, loadRealData, REAL,
+  refreshTimeNow
 } from '../public/static/js/ocean-model.js'
 
 export const api = new Hono()
+
+// Workers freeze the clock during module evaluation — recompute the
+// climatological-year anchor per request so ISO timestamps are honest.
+api.use('*', async (_c, next) => { refreshTimeNow(); await next() })
 
 const bad = (c: any, msg: string) => c.json({ error: msg }, 400)
 const num = (v: string | undefined, d: number) => {

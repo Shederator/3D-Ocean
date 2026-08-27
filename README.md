@@ -24,6 +24,7 @@
 | Time | 73 pentads (full annual cycle, monsoon-aware climatology), animated playback, speed control, monsoon-regime band · **honest time semantics**: a live *today* tick and hatched **OUTLOOK** shading mark every pentad beyond the current date — past pentads are ANALYSIS, the current one is NOW, future ones are explicitly labelled climatological outlook, never fake observations |
 | Currents | Three toggleable layers sharing one cyan→aqua→cream speed ramp: pencil-stroke flow particles (tapered ribbons, thick head → pointed tail, magnitude-responsive density/length/width), RK2 streamlines with animated direction pulses, and flat 2D dart vector glyphs with a dark underlay for legibility |
 | Observations | **The complete active in-basin fleet, all real**: every Argo float reporting in the last 30 days (~390, incl. BGC), IOOS Glider DAC missions, every RAMA mooring site reporting via GTS, and GO-SHIP/CCHDO full-depth CTD casts — clickable, with T/S profile charts, drift-trajectory / mission-track mini-map on real bathymetry, real-unit Chl-a & O₂ profiles, obs-vs-model comparison, and CSV / JSON / PNG export |
+| **Playback-integrated platforms** | Argo floats and gliders **move with the timeline** along their real GPS fix history (`positionAt()` interpolates strictly between observed surfacings — never extrapolated); travelled track renders bright, future track faint, with a drop-line at the playback position; platforms outside their observed window dim and are honestly labelled *held (pre/post)*. RAMA moorings stay fixed but their inspector profile follows the **real monthly-mean T/S series** of the playback month (11/11 sites, OSMC GTS feed). The inspector header, profile chart and model comparison all track the playback position live |
 | **Point analysis** (`P`) | Click-to-probe any ocean cell: full-column profile, annual cycle chart, MLD / thermocline depth / TCHP stat strip, all-variables table, 2 CSV exports + chart PNG |
 | **Transect analysis** (`T`) | Draw a custom A→B line: live 3D GPU curtain follows the line (with A/B endpoint pins + labels in the scene), DPR-correct 2D vertical section heatmap with bilinear smoothing, km distance axis and live hover readout (distance · depth · value · lat/lon), surface value + seafloor depth along track, section CSV, section PNG, swap A↔B |
 | **Area statistics** (`R`) | Draw a region box: mean / min / max / σ / wet-cell count, distribution histogram with mean line + ±1σ band, annual cycle of area mean, extrema locations, grid + annual CSVs + chart PNG |
@@ -67,7 +68,12 @@ The frontend boots from T0, then quietly merges the live index over the snapshot
 | `gliders` | IOOS Glider DAC ERDDAP | all missions whose track **overlaps** the basin, clipped to domain |
 | `moorings` | NOAA OSMC ERDDAP (RAMA via GTS) | every RAMA site that reported within 365 days |
 | `ctd` | CCHDO GO-SHIP via OSMC ERDDAP | full-depth (≤ 6000 m) reference T/S/O₂ casts |
-| `obs` | — | assembles `observations.json` (`varuna.observations.v3`) with counts + per-source provenance |
+| `obs` | — | assembles `observations.json` (`varuna.observations.v4`) with counts + per-source provenance |
+
+Augmentation passes (run after the main build):
+- `tools/augment_observations.py` — refetches **timed glider tracks** (IOOS DAC, 6-hourly fixes with timestamps) and **RAMA monthly-mean subsurface T/S series** (OSMC, 365-day window) so playback has a real time dimension; bumps schema to `varuna.observations.v4`
+- `tools/retry_moorings.py` — retry pass for sparse GTS reporters (single real reports are still real data) → **11/11 moorings** carry a monthly series
+- `tools/repack_int8.py` — repacks all gridded atlases to per-(month,level)-block **int8 + gzip** (`*.i8.bin.gz` + `grid_meta_v3.json`)
 
 All time windows are **relative to the wall clock** (`days_ago(n)`) — nothing is hardcoded to a date, nothing claims to observe the future.
 
@@ -76,7 +82,8 @@ All time windows are **relative to the wall clock** (`days_ago(n)`) — nothing 
 - `public/static/data/samples/ibtracs_ni_real_tracks.json` — 7 genuine **NOAA NCEI IBTrACS v04r01** North-Indian-basin cyclone tracks (2023–2024) with wind/pressure/R34/RMW per fix — used live by the Hazards console
 
 ## Data Architecture
-- **Gridded fields**: real climatology atlases packed as int16 binaries — NOAA **WOA23** (T/S/O₂), NCEP **GODAS** (currents), NASA **MODIS-Aqua** (chlorophyll) — pentad-interpolated in JS (`ocean-model.js`) and GLSL, kept strictly in sync
+- **Gridded fields**: real climatology atlases — NOAA **WOA23** (T/S/O₂), NCEP **GODAS** (currents), NASA **MODIS-Aqua** (chlorophyll) — pentad-interpolated in JS (`ocean-model.js`) and GLSL, kept strictly in sync
+- **Compact atlas encoding (v3)**: per-(month,level)-block int8 quantization + gzip cuts the 6-atlas payload **19.5 MB → 4.94 MB** (max quantization error: 0.036 °C temp, 0.030 PSU sal, 0.75 µmol/kg O₂), decoded natively in the browser via `DecompressionStream` (`decodeAtlasI8`), with automatic fallback to the legacy int16 (v2) files; boot loads bathymetry, atlases and fleet **in parallel**
 - **Time semantics**: `TIME.nowIndex` is computed from the wall clock at load; `stepPhase(i)` labels each pentad `analysis` / `now` / `outlook` — the UI renders OUTLOOK/NOW badges so climatological expectation is never presented as observation
 - **Diagnostics**: TCHP (ρc<sub>p</sub>∫(T−26)dz), D26 isotherm depth, mixed-layer depth (ΔT>0.2 K), thermocline depth (max |dT/dz|), IMD cyclone classification (D→SuCS)
 - **Storage**: static assets (bathymetry binary + JSON metadata + real data samples in `public/static/data/`) + Worker API; no persistent backend state — swap-ready for INCOIS LAS/ERDDAP
@@ -120,13 +127,18 @@ pm2 start ecosystem.config.cjs      # wrangler pages dev dist on :3000
 node tools/dock_qa.mjs http://localhost:3000 /tmp/dockqa
 #   ^ headless dock regression: sweeps all 73 pentads at 3 viewports and fails
 #     if any dock cell changes width, then captures dock/palette screenshots
+node tools/playback_qa.mjs
+#   ^ headless playback QA: verifies i8 atlas boot, fleet counts, 11/11 mooring
+#     series, argo/glider markers actually moving between pentads, month-matched
+#     mooring profiles, all 5 variables + anomaly returning real seasonal values,
+#     mode/variable sweep and inspector playback tracking — ALL 15 CHECKS PASS
 ```
 
 ## Deployment
 - **Platform**: Cloudflare Pages (Worker serves the REST API, no bindings needed)
 - **Status**: ✅ Active in sandbox
 - **Tech Stack**: Hono + TypeScript + Three.js + TailwindCSS-free custom dark UI
-- **Last Updated**: 2026-08-26 (complete live fleet + CTD + honest time semantics + instant 3-tier live-data architecture)
+- **Last Updated**: 2026-08-27 (playback-integrated real platform movement + monthly RAMA series + int8/gzip instant atlases + Workers wall-clock fix)
 
 ## Movement history & hydration guarantees (latest)
 - **Every Argo float ships with drift trajectory** (≥2 GPS fixes; 96% have 20+). Root causes fixed:
@@ -142,3 +154,21 @@ node tools/dock_qa.mjs http://localhost:3000 /tmp/dockqa
   honest even on slow GPUs.
 - `tools/e2e_verify.mjs`: headless end-to-end harness (boot, fleet completeness, movement history,
   playback, all variables/modes, inspector, hazards) — ALL PASS.
+
+## Playback integration with real data (latest)
+- **Every representation is time-resolved with real data**: the five gridded variables + anomaly
+  sample the real monthly atlases at the selected pentad (`tNorm(i)`); Argo/glider markers move along
+  their real fix history; moorings serve the real monthly-mean profile of the playback month; and
+  currents particles/streamlines/vectors advect in the time-interpolated GODAS field.
+- **Honest semantics everywhere**: platform positions are interpolated only *between* observed GPS
+  fixes; pentad dates are projected onto the years each platform actually reported (newest wins);
+  outside a platform's observed window the marker dims and the inspector labels the shown data
+  *held — nearest real fix* / *monthly mean* rather than pretending.
+- **Instant loading**: 19.5 MB int16 atlases → 4.94 MB int8+gzip (v3) decoded with the browser-native
+  `DecompressionStream`; boot fetches bathymetry, atlases and fleet in parallel.
+- **Cloudflare Workers wall-clock fix**: Workers freeze `Date.now()` during module init (all API
+  timestamps showed 1970) — a `refreshTimeNow()` middleware recomputes the time axis per request.
+- `tools/playback_qa.mjs` headless QA: **15/15 checks pass** — 60/60 sampled argo markers moved between
+  pentads 10↔60, glider tracked its real mission (90.0°E,4.7°S → 84.7°E,0.0°S), mooring profile
+  switched 2026-01→2026-07, all variables real + seasonal + finite anomaly, inspector followed
+  playback, zero JS errors.
