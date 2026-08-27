@@ -1,27 +1,26 @@
 // ============================================================================
-// VARUNA — Observation marker engine v2
+// VARUNA — Observation marker engine v3
 // Scalable, clutter-free rendering of the in-situ fleet (hundreds → tens of
-// thousands of platforms) with three cooperating levels of detail:
+// thousands of platforms):
 //
-//   1. GLYPHS   — a single GPU Points draw call renders every platform as a
-//                 fixed-screen-size cartographic glyph (circle = Argo,
-//                 diamond = glider, square = mooring, hexagon = CTD) with an
-//                 SDF-antialiased dark rim. Zero per-marker scene objects.
-//   2. CLUSTERS — a throttled screen-space grid pass collapses overlapping
-//                 markers into professional cluster badges: count label inside
-//                 a donut ring whose arcs show the platform-type composition.
-//                 Clicking a badge flies the camera in to expand it.
-//   3. MODELS   — within close range the detailed miniature platform models
-//                 (capsule float, winged glider, discus buoy, rosette cage)
-//                 return via ONE InstancedMesh per platform kind — merged
-//                 geometry, vertex colors, 4 draw calls for the whole fleet.
+//   · GLYPHS — the PERMANENT representation at every zoom level. A single GPU
+//     Points draw call renders every platform as a fixed-screen-size
+//     cartographic glyph (circle = Argo, diamond = glider, square = mooring,
+//     hexagon = CTD) with an SDF-antialiased dark rim. Zero per-marker
+//     scene objects, one draw call for the entire fleet.
+//   · PROXIMITY REVEAL — moving the pointer within a radius of a marker (or
+//     clicking / selecting it) pops up the actual miniature 3D platform model
+//     (capsule float, winged glider, discus buoy, rosette cage) with a spring
+//     ease; it folds away when the pointer leaves. Models render via ONE
+//     InstancedMesh per platform kind — merged geometry, baked vertex colors,
+//     at most 4 extra draw calls no matter how many platforms are revealed.
 //
-// Picking/hover is pure 2D screen-space math against the cluster pass output —
-// no raycasting against hundreds of proxy meshes. All transitions crossfade.
+// Picking/hover is pure 2D screen-space math against a throttled projection
+// pass — no raycasting against proxy meshes. All transitions crossfade.
 // ============================================================================
 import * as THREE from 'three';
 import * as BufferGeometryUtils from 'three/addons/utils/BufferGeometryUtils.js';
-import { toWorld, toGeo } from './ocean-model.js';
+import { toWorld } from './ocean-model.js';
 import { Fleet } from './instruments.js';
 import { Scene } from './scene.js';
 
@@ -34,10 +33,10 @@ for (const k of KINDS) CSS_COLOR[k] = '#' + COLORS[k].toString(16).padStart(6, '
 
 // ---- tuning ---------------------------------------------------------------
 const GLYPH_Y = 0.30;          // glyph anchor height above the water plane
-const CELL_PX = 58;            // clustering grid cell (screen px)
-const MODEL_DIST = 30;         // camera distance at which 3D miniatures appear
-const CLUSTER_MS = 220;        // max clustering cadence
-const FADE_RATE = 7;           // crossfade speed (1/s)
+const REVEAL_PX = 64;          // pointer proximity radius that pops the 3D model
+const PICK_PX = 18;            // click/hover hit radius for a single glyph
+const PROJECT_MS = 120;        // max screen-projection cadence
+const FADE_RATE = 9;           // crossfade speed (1/s)
 
 export const Markers = {
   // data
@@ -46,12 +45,11 @@ export const Markers = {
   // renderables
   points: null, instMesh: {}, trackGroup: null,
   halo: null, haloTarget: null,
-  clusters: [], _spritePool: [], _texCache: new Map(),
   // interaction
-  _tip: null, _hover: null,
+  _tip: null, _hover: null, _mx: -9999, _my: -9999,
   // internals
-  _fadeAttr: null, _lastCluster: 0, _lastCamPos: new THREE.Vector3(Infinity, 0, 0),
-  _lastCamQ: new THREE.Quaternion(), _clusterDirty: true, _prevElapsed: 0,
+  _fadeAttr: null, _lastProject: 0, _lastCamPos: new THREE.Vector3(Infinity, 0, 0),
+  _lastCamQ: new THREE.Quaternion(), _projectDirty: true, _prevElapsed: 0,
   _tmpM: new THREE.Matrix4(), _tmpQ: new THREE.Quaternion(),
   _tmpP: new THREE.Vector3(), _tmpS: new THREE.Vector3(), _tmpV: new THREE.Vector3(),
 
@@ -77,8 +75,8 @@ export const Markers = {
       const m = {
         inst, kind: inst.kind, x, z, heading,
         fade: 1, fadeT: 1,          // glyph opacity (current / target)
-        modelAmt: 0, modelT: 0,     // 3D miniature crossfade
-        clustered: false,
+        modelAmt: 0, modelT: 0,     // 3D miniature pop-up crossfade
+        reveal: 0,                  // pointer-proximity weight 0..1
         sx: 0, sy: 0, on: false     // last projected screen position
       };
       this.markers.push(m);
@@ -86,7 +84,7 @@ export const Markers = {
     }
     this._buildPoints();
     this._buildInstanced();
-    this._clusterDirty = true;
+    this._projectDirty = true;
   },
 
   /** Rebuild everything after a live fleet refresh. */
@@ -286,13 +284,13 @@ export const Markers = {
     }
   },
 
-  // ================================================================ clusters
-  _clusterPass() {
+  // ======================================================= screen projection
+  /** Throttled pass: project every marker to screen space for 2D hit-testing
+   *  and proximity reveal. Runs only when the camera moved or on demand. */
+  _projectPass() {
     const W = innerWidth, H = innerHeight;
     const cam = Scene.camera;
-    const cells = new Map();
     for (const m of this.markers) {
-      m.clustered = false;
       m.on = false;
       if (!this.layers[m.kind]) continue;
       this._tmpV.set(m.x, GLYPH_Y, m.z).applyMatrix4(cam.matrixWorldInverse);
@@ -303,120 +301,7 @@ export const Markers = {
       m.sx = sx; m.sy = sy;
       if (sx < -80 || sx > W + 80 || sy < -80 || sy > H + 80) continue;
       m.on = true;
-      // the selected platform never clusters — it stays individually visible
-      if (this.haloTarget === m) continue;
-      const key = ((sx / CELL_PX) | 0) * 4096 + ((sy / CELL_PX) | 0);
-      let cell = cells.get(key);
-      if (!cell) { cell = []; cells.set(key, cell); }
-      cell.push(m);
     }
-    // build cluster records
-    const clusters = [];
-    for (const cell of cells.values()) {
-      if (cell.length < 2) continue;
-      const comp = { argo: 0, glider: 0, mooring: 0, ctd: 0 };
-      let cx = 0, cz = 0, ssx = 0, ssy = 0;
-      for (const m of cell) {
-        m.clustered = true;
-        comp[m.kind]++;
-        cx += m.x; cz += m.z; ssx += m.sx; ssy += m.sy;
-      }
-      const n = cell.length;
-      clusters.push({
-        members: cell, count: n, comp,
-        x: cx / n, z: cz / n, sx: ssx / n, sy: ssy / n,
-        rpx: Math.min(34, 14 + 4.6 * Math.log2(n))
-      });
-    }
-    this.clusters = clusters;
-    this._syncClusterSprites();
-  },
-
-  _syncClusterSprites() {
-    // grow the pool as needed, bind clusters to sprites, park the rest
-    while (this._spritePool.length < this.clusters.length) {
-      const spr = new THREE.Sprite(new THREE.SpriteMaterial({
-        transparent: true, depthTest: false, depthWrite: false, toneMapped: false
-      }));
-      spr.renderOrder = 56;
-      spr.visible = false;
-      Scene.scene.add(spr);
-      this._spritePool.push(spr);
-    }
-    this._spritePool.forEach((spr, i) => {
-      const c = this.clusters[i];
-      if (!c) { spr.visible = false; spr.userData.cluster = null; return; }
-      const key = `${c.count}|${c.comp.argo},${c.comp.glider},${c.comp.mooring},${c.comp.ctd}`;
-      if (spr.userData.key !== key) {
-        spr.material.map = this._clusterTexture(key, c);
-        spr.material.needsUpdate = true;
-        spr.userData.key = key;
-      }
-      spr.position.set(c.x, GLYPH_Y + 0.05, c.z);
-      spr.userData.cluster = c;
-      spr.visible = true;
-      c._sprite = spr;
-    });
-  },
-
-  _clusterTexture(key, c) {
-    let tex = this._texCache.get(key);
-    if (tex) return tex;
-    if (this._texCache.size > 140) {                 // bounded cache
-      for (const t of this._texCache.values()) t.dispose();
-      this._texCache.clear();
-    }
-    const S = 128, cx = S / 2, R = 46;
-    const cv = document.createElement('canvas');
-    cv.width = cv.height = S;
-    const ctx = cv.getContext('2d');
-    // dark backing plate — keeps the composition arcs legible on bright fields
-    ctx.beginPath();
-    ctx.arc(cx, cx, R + 9, 0, Math.PI * 2);
-    ctx.fillStyle = 'rgba(8,14,21,0.66)';
-    ctx.fill();
-    // composition donut
-    let a0 = -Math.PI / 2;
-    ctx.lineWidth = 11;
-    ctx.lineCap = 'butt';
-    for (const k of KINDS) {
-      if (!c.comp[k]) continue;
-      const a1 = a0 + (c.comp[k] / c.count) * Math.PI * 2;
-      ctx.beginPath();
-      ctx.arc(cx, cx, R, a0, a1);
-      ctx.strokeStyle = CSS_COLOR[k];
-      ctx.stroke();
-      a0 = a1;
-    }
-    // inner disc + hairline
-    ctx.beginPath();
-    ctx.arc(cx, cx, R - 8, 0, Math.PI * 2);
-    ctx.fillStyle = 'rgba(10,18,27,0.93)';
-    ctx.fill();
-    ctx.beginPath();
-    ctx.arc(cx, cx, R - 8, 0, Math.PI * 2);
-    ctx.lineWidth = 1.6;
-    ctx.strokeStyle = 'rgba(150,190,210,0.35)';
-    ctx.stroke();
-    // count
-    ctx.fillStyle = '#e8f1f6';
-    ctx.font = `600 ${c.count > 99 ? 38 : 44}px system-ui, -apple-system, "Segoe UI", sans-serif`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(String(c.count), cx, cx + 2);
-    tex = new THREE.CanvasTexture(cv);
-    tex.colorSpace = THREE.SRGBColorSpace;
-    tex.anisotropy = 2;
-    this._texCache.set(key, tex);
-    return tex;
-  },
-
-  /** Fly the camera in on a cluster so its members separate. */
-  expandCluster(c) {
-    const [lon, lat] = toGeo(c.x, c.z);
-    const dist = Scene.camera.position.distanceTo(Scene.controls.target);
-    Scene.flyTo(lon, lat, Math.max(9, dist * 0.42), 900);
-    this._clusterDirty = true;
   },
 
   // ================================================================== halo
@@ -441,12 +326,12 @@ export const Markers = {
     this.haloTarget = inst ? this.byId[inst.id] : null;
     this.halo.visible = !!this.haloTarget;
     this.showTracks(inst);
-    this._clusterDirty = true;
+    this._projectDirty = true;
   },
 
   setLayer(kind, on) {
     this.layers[kind] = on;
-    this._clusterDirty = true;
+    this._projectDirty = true;
   },
 
   /** dashed measurement drop-line + trajectory for the selected instrument */
@@ -500,15 +385,11 @@ export const Markers = {
   },
 
   // ============================================================= interaction
-  /** Screen-space pick: cluster badge first, then nearest single glyph. */
+  /** Screen-space pick: nearest glyph within the hit radius. */
   pickScreen(px, py) {
-    for (const c of this.clusters) {
-      const dx = px - c.sx, dy = py - c.sy;
-      if (dx * dx + dy * dy <= (c.rpx + 6) * (c.rpx + 6)) return { cluster: c };
-    }
-    let best = null, bestD = 16 * 16;
+    let best = null, bestD = PICK_PX * PICK_PX;
     for (const m of this.markers) {
-      if (!m.on || m.clustered || !this.layers[m.kind]) continue;
+      if (!m.on || !this.layers[m.kind]) continue;
       const dx = px - m.sx, dy = py - m.sy;
       const d = dx * dx + dy * dy;
       if (d < bestD) { bestD = d; best = m; }
@@ -516,18 +397,20 @@ export const Markers = {
     return best ? { inst: best.inst } : null;
   },
 
-  /** Hover handler — owns the HTML tooltip; returns truthy when over a target. */
+  /** Hover handler — tracks the pointer for the proximity reveal and owns the
+   *  HTML tooltip; returns truthy when directly over a marker. */
   hover(px, py) {
+    this._mx = px; this._my = py;
     const hit = this.pickScreen(px, py);
     if (!hit) {
       if (this._hover) { this._hover = null; this._tip.style.opacity = '0'; }
       return null;
     }
-    const key = hit.cluster ? `c${hit.cluster.sx | 0},${hit.cluster.sy | 0},${hit.cluster.count}` : `i${hit.inst.id}`;
+    const key = `i${hit.inst.id}`;
     if (this._hover !== key) {
       this._hover = key;
-      this._tip.innerHTML = hit.cluster ? this._clusterTipHTML(hit.cluster) : this._instTipHTML(hit.inst);
-      this._tip.style.borderLeftColor = hit.cluster ? 'rgba(140,180,200,0.9)' : CSS_COLOR[hit.inst.kind];
+      this._tip.innerHTML = this._instTipHTML(hit.inst);
+      this._tip.style.borderLeftColor = CSS_COLOR[hit.inst.kind];
     }
     this._tip.style.opacity = '1';
     this._tip.style.left = Math.min(innerWidth - 240, px + 16) + 'px';
@@ -542,15 +425,6 @@ export const Markers = {
       <div class="mt-sub"><span class="mt-kind" style="color:${CSS_COLOR[inst.kind]}">${KIND_LABEL[inst.kind]}</span>${sub ? ' — ' + sub : ''}</div>
       <div class="mt-hint">click to inspect</div>`;
   },
-  _clusterTipHTML(c) {
-    const parts = KINDS.filter(k => c.comp[k])
-      .map(k => `<span style="color:${CSS_COLOR[k]}">${c.comp[k]} ${KIND_LABEL[k]}${c.comp[k] > 1 ? 's' : ''}</span>`)
-      .join(' · ');
-    return `<div class="mt-name">${c.count} platforms</div>
-      <div class="mt-sub">${parts}</div>
-      <div class="mt-hint">click to zoom in &amp; expand</div>`;
-  },
-
   _buildTip() {
     const tip = document.createElement('div');
     tip.id = 'marker-tip';
@@ -566,35 +440,51 @@ export const Markers = {
     const cam = Scene.camera;
     const cp = cam.position;
 
-    // --- throttled clustering: run when the camera moved or a change is queued
+    // --- throttled screen projection: when the camera moved or on demand
     const moved = this._lastCamPos.distanceToSquared(cp) > 0.02 ||
       this._lastCamQ.angleTo(cam.quaternion) > 0.002;
     const now = performance.now();
-    if ((moved || this._clusterDirty) && now - this._lastCluster > CLUSTER_MS) {
-      this._lastCluster = now;
-      this._clusterDirty = false;
+    if ((moved || this._projectDirty) && now - this._lastProject > PROJECT_MS) {
+      this._lastProject = now;
+      this._projectDirty = false;
       this._lastCamPos.copy(cp);
       this._lastCamQ.copy(cam.quaternion);
-      this._clusterPass();
+      this._projectPass();
     }
 
-    // --- per-marker crossfades + instanced miniature placement
+    // --- proximity reveal + crossfades + instanced miniature placement.
+    // The glyph is permanent; bringing the pointer within REVEAL_PX of a
+    // marker (or selecting it) pops up its actual 3D platform model with a
+    // soft spring — the glyph dims underneath while the model is up.
     const fades = this._fadeAttr.array;
     const k = Math.min(1, dt * FADE_RATE);
+    const mx = this._mx, my = this._my;
     const counts = { argo: 0, glider: 0, mooring: 0, ctd: 0 };
     for (const m of this.markers) {
       const layerOn = this.layers[m.kind];
-      const dist = Math.hypot(m.x - cp.x, GLYPH_Y - cp.y, m.z - cp.z);
-      const wantModel = layerOn && !m.clustered && (dist < MODEL_DIST || this.haloTarget === m);
-      m.modelT = wantModel ? 1 : 0;
-      m.fadeT = (!layerOn || m.clustered) ? 0 : 1 - 0.85 * (m.modelAmt);
+      let reveal = 0;
+      if (layerOn && m.on) {
+        const dx = mx - m.sx, dy = my - m.sy;
+        const dpx = Math.sqrt(dx * dx + dy * dy);
+        // 1 at the marker → 0 at the reveal radius (smooth falloff)
+        reveal = 1 - Math.min(1, Math.max(0, (dpx - PICK_PX) / (REVEAL_PX - PICK_PX)));
+        reveal = reveal * reveal * (3 - 2 * reveal);          // smoothstep
+      }
+      if (this.haloTarget === m) reveal = 1;                  // selection pins it up
+      m.reveal = reveal;
+      m.modelT = reveal;
+      m.fadeT = !layerOn ? 0 : 1 - 0.85 * m.modelAmt;
       m.modelAmt += (m.modelT - m.modelAmt) * k;
       m.fade += (m.fadeT - m.fade) * k;
       fades[m._idx] = m.fade;
       if (m.modelAmt > 0.03) {
         const im = this.instMesh[m.kind];
-        if (im) {
-          const s = Math.min(1.7, Math.max(0.6, dist / 26)) * m.modelAmt;
+        if (im && counts[m.kind] < im.instanceMatrix.count) {
+          const dist = Math.hypot(m.x - cp.x, GLYPH_Y - cp.y, m.z - cp.z);
+          // overshoot ease — the model “pops” slightly past full size, then settles
+          const a = m.modelAmt;
+          const pop = a < 1 ? a * (1 + 0.28 * (1 - a) * Math.sin(a * Math.PI)) : a;
+          const s = Math.min(2.2, Math.max(0.7, dist / 22)) * pop;
           this._tmpP.set(m.x, 0, m.z);
           this._tmpQ.setFromAxisAngle(UP, m.heading);
           this._tmpS.setScalar(s);
@@ -611,16 +501,6 @@ export const Markers = {
       im.count = counts[kind];
       im.instanceMatrix.needsUpdate = true;
       im.visible = counts[kind] > 0;
-    }
-
-    // --- cluster badges keep constant screen size
-    const wpp = 2 * Math.tan(THREE.MathUtils.degToRad(cam.fov) * 0.5) / innerHeight; // world/px per unit dist
-    for (const c of this.clusters) {
-      const spr = c._sprite;
-      if (!spr) continue;
-      const d = spr.position.distanceTo(cp);
-      const sc = c.rpx * 2 * wpp * d;
-      spr.scale.set(sc, sc, 1);
     }
 
     // --- selection halo

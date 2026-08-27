@@ -497,9 +497,8 @@ function setupPicking(canvas) {
         }
       }
     }
-    // marker engine: screen-space pick — cluster badges expand, singles select
+    // marker engine: screen-space pick — click a glyph to select its platform
     const hit = Markers.pickScreen(e.clientX, e.clientY);
-    if (hit?.cluster) { Markers.expandCluster(hit.cluster); return; }
     if (hit?.inst) actions.selectInstrument(hit.inst);
   });
 
