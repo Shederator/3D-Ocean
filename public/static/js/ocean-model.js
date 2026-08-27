@@ -1,15 +1,23 @@
 // ============================================================================
-// VARUNA — Numerical Ocean Model emulation layer
-// Mimics an INCOIS-GODAS / HYCOM style **annual climatology** for the Indian
-// Ocean: 73 pentads (5-day means) covering a full calendar year, so the whole
-// monsoon cycle — reversal of the Somali Current, the Great Whirl, Wyrtki
-// jets, upwelling blooms, winter convection — can be played end to end.
+// VARUNA — Real-data ocean field layer
 //
-// Fields are analytic (oceanographically structured) so the frontend runs
-// fully standalone; in production this module is swapped for the
-// NetCDF/OPeNDAP ingestion service (xarray backend) with an identical API.
-// The JS and GLSL implementations are kept strictly in sync.
+// Every field value now comes from genuine scientific datasets served as
+// compact static assets (instant local sampling, no runtime fetch latency):
+//   Temperature / Salinity  — WOA23 1991–2020 monthly climatology (NOAA NCEI)
+//   Dissolved oxygen        — WOA23 all-period monthly climatology (NOAA NCEI)
+//   Currents u/v            — NCEP GODAS monthly means 2019–2024 (NOAA PSL)
+//   Chlorophyll-a           — MODIS-Aqua L3 monthly climatology (OceanWatch),
+//                             depth structure per Uitz et al. (2006) JGR
+//
+// The public API is unchanged: JS samplers (tempF, salF, …, fieldSampleJS)
+// and the GLSL chunk FIELD_GLSL are strictly consistent — both read the same
+// int16 atlases produced by tools/build_real_data.py.
+// loadRealData() must resolve before any sampler is called (main.js boot).
 // ============================================================================
+import {
+  GRID, DEPTHS, buildChlLUT, decodeAtlas, decodeAtlasI8, createSampler,
+  FIELD_GLSL as CORE_GLSL, LUT_N
+} from './grid-core.js';
 
 export const DOMAIN = {
   lon0: 38, lon1: 112, lat0: -28, lat1: 30,
@@ -18,19 +26,51 @@ export const DOMAIN = {
 };
 
 // ---------------------------------------------------------------------------
-// TIME — one full climatological year, 73 pentads (5-day means)
+// TIME — one climatological year, 73 pentads (5-day means).
+// Pentads interpolate the 12 monthly climatology fields (month-centre blend).
+//
+// The year and "now" pentad are computed from the REAL wall clock — never
+// hardcoded. Pentads up to today are the analysis part of the climatological
+// year; pentads after today are the seasonal outlook (same climatology, but
+// the UI labels them as such so no timestamp ever masquerades as observed
+// future data).
 // ---------------------------------------------------------------------------
+const _now = new Date();
+const _year = _now.getUTCFullYear();
+const _yearStart = Date.UTC(_year, 0, 1);
+const _doy = Math.floor((Date.UTC(_year, _now.getUTCMonth(), _now.getUTCDate()) - _yearStart) / 86400000);
 export const TIME = {
   steps: 73,
   stepDays: 5,
-  year: 2026,
-  start: Date.UTC(2026, 0, 1),
-  nowIndex: 47                 // late August (day 235) — the analysis pentad
+  year: _year,
+  start: _yearStart,
+  nowIndex: Math.max(0, Math.min(72, Math.floor(_doy / 5))),  // today's pentad
+  wallClock: _now.toISOString()
 };
+/** Cloudflare Workers freeze Date.now() at 0 during module init, so TIME
+ *  computed at import time reads 1970 inside the Worker isolate. The API
+ *  calls this at request time (when the clock is real) to fix the labels. */
+export function refreshTimeNow() {
+  const n = new Date();
+  const y = n.getUTCFullYear();
+  if (y === TIME.year) return TIME;
+  TIME.year = y;
+  TIME.start = Date.UTC(y, 0, 1);
+  const doy = Math.floor((Date.UTC(y, n.getUTCMonth(), n.getUTCDate()) - TIME.start) / 86400000);
+  TIME.nowIndex = Math.max(0, Math.min(72, Math.floor(doy / 5)));
+  TIME.wallClock = n.toISOString();
+  return TIME;
+}
 export function timeOfStep(i) { return new Date(TIME.start + i * TIME.stepDays * 86400000); }
 export function endOfStep(i) { return new Date(TIME.start + (i * TIME.stepDays + 4) * 86400000); }
 /** Normalized year phase (0 = 1 Jan, 1 = 31 Dec) at the centre of pentad i */
 export function tNorm(i) { return (i * TIME.stepDays + 2.5) / 365; }
+/** Is pentad i beyond today's real date (climatological outlook, not analysis)? */
+export function isOutlook(i) { return i > TIME.nowIndex; }
+/** 'analysis' | 'now' | 'outlook' — drives every timestamp label in the UI */
+export function stepPhase(i) {
+  return i < TIME.nowIndex ? 'analysis' : i === TIME.nowIndex ? 'now' : 'outlook';
+}
 
 export const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 export const MONTHS_FULL = ['January', 'February', 'March', 'April', 'May', 'June',
@@ -70,198 +110,160 @@ export function monthOfStep(i) { return timeOfStep(i).getUTCMonth(); }
 export const VARIABLES = [
   { id: 'temp',  name: 'Temperature',   chip: 'Temperature', short: 'T',   unit: '°C',       min: 2,    max: 31,  palette: 'thermal', color: '#d98a6a', icon: 'fa-temperature-half', log: false, iso: 20,  isoMin: 2,    isoMax: 30,   isoStep: 0.5,  anom: 3,   fmt: v => v.toFixed(2) },
   { id: 'sal',   name: 'Salinity',      chip: 'Salinity',    short: 'S',   unit: 'PSU',      min: 32,   max: 37,  palette: 'haline',  color: '#6fb894', icon: 'fa-droplet',          log: false, iso: 35,  isoMin: 32.5, isoMax: 36.5, isoStep: 0.1,  anom: 0.8, fmt: v => v.toFixed(3) },
-  { id: 'speed', name: 'Current Speed', chip: 'Currents',    short: '|u|', unit: 'm s⁻¹',    min: 0,    max: 1.8, palette: 'speed',   color: '#7fa8cc', icon: 'fa-wind',             log: false, iso: 0.5, isoMin: 0.1,  isoMax: 1.4,  isoStep: 0.05, anom: 0.5, fmt: v => v.toFixed(2) },
+  { id: 'speed', name: 'Current Speed', chip: 'Currents',    short: '|u|', unit: 'm s⁻¹',    min: 0,    max: 0.8, palette: 'speed',   color: '#7fa8cc', icon: 'fa-wind',             log: false, iso: 0.3, isoMin: 0.05, isoMax: 0.7,  isoStep: 0.02, anom: 0.3, fmt: v => v.toFixed(2) },
   { id: 'chl',   name: 'Chlorophyll-a', chip: 'Chlorophyll', short: 'Chl', unit: 'mg m⁻³',   min: 0.01, max: 10,  palette: 'algae',   color: '#9bb562', icon: 'fa-seedling',         log: true,  iso: 0.5, isoMin: 0.05, isoMax: 3,    isoStep: 0.05, anom: 1.2, fmt: v => v < 1 ? v.toFixed(3) : v.toFixed(2) },
   { id: 'oxy',   name: 'Dissolved O₂',  chip: 'Oxygen',      short: 'O₂',  unit: 'µmol kg⁻¹', min: 0,   max: 240, palette: 'oxy',     color: '#a294c9', icon: 'fa-lungs',            log: false, iso: 20,  isoMin: 5,    isoMax: 200,  isoStep: 5,    anom: 40,  fmt: v => v.toFixed(1) }
 ];
 export const VAR_INDEX = Object.fromEntries(VARIABLES.map((v, i) => [v.id, i]));
 export const ANOM_PALETTE = 'balance';
 
-// ---------------------------------------------------------------------------
-// JS implementation
-// ---------------------------------------------------------------------------
-const { exp, sin, cos, pow, sqrt, max, min, abs, tanh } = Math;
+const { sqrt } = Math;
 const TAU = 6.283185307;
 const clamp = (x, a, b) => x < a ? a : x > b ? b : x;
-const g2 = (x, y, cx, cy, sx, sy) => exp(-((x - cx) * (x - cx) / sx + (y - cy) * (y - cy) / sy));
-const sstep = (e0, e1, x) => { const t = clamp((x - e0) / (e1 - e0), 0, 1); return t * t * (3 - 2 * t); };
 
-/**
- * Monsoon index: +1 at the peak of the SW (summer) monsoon in mid-July,
- * −1 at the peak of the NE (winter) monsoon in mid-January, 0 at the two
- * inter-monsoon transitions (mid-April, mid-October).
- */
-export function monsoon(t) { return sin(TAU * (t - 0.29)); }
+/** Monsoon phase index (calendar-based): +1 mid-July (SW), −1 mid-Jan (NE) */
+export function monsoon(t) { return Math.sin(TAU * (t - 0.29)); }
 /** Seasonal insolation, hemisphere-aware: +1 = local summer heating */
 export function seasonal(lat, t) {
-  const sN = cos(TAU * (t - 0.37));    // north Indian Ocean peaks pre-monsoon (May)
-  const sS = cos(TAU * (t - 0.13));    // southern hemisphere peaks Feb–Mar
-  const w = sstep(-14, 10, lat);
+  const sN = Math.cos(TAU * (t - 0.37));
+  const sS = Math.cos(TAU * (t - 0.13));
+  const w = (() => { const q = clamp((lat + 14) / 24, 0, 1); return q * q * (3 - 2 * q); })();
   return sS + (sN - sS) * w;
 }
-/** Sharp twin peaks at the inter-monsoon transitions (May & November) */
-function transitionPeak(t) { return pow(max(0, cos(2 * TAU * (t - 0.36))), 4); }
 
-function eddy(lon, lat, t) {
-  return sin(lon * 0.35 + sin(lat * 0.30) * 2.2 + t * TAU) *
-         cos(lat * 0.42 - sin(lon * 0.25) * 1.3 - t * 4.398 + 1.7);
-}
-function eddy2(lon, lat, t) {
-  return sin(lon * 0.22 - t * 4.0 + 2.0) * cos(lat * 0.27 + t * 3.0 - lon * 0.06);
-}
+// ---------------------------------------------------------------------------
+// Real-data state — loaded once at boot by loadRealData()
+// ---------------------------------------------------------------------------
+export const REAL = {
+  ready: false,
+  meta: null,
+  sampler: null,
+  atlases: {},        // Float32Array per var (decoded)
+  chl: null,          // { data, meta, lut }
+  lut: null
+};
 
-// ---- sea-surface temperature ------------------------------------------------
-export function sstF(lon, lat, t) {
-  const mon = monsoon(t);
-  const sw = clamp(mon, 0, 1), ne = clamp(-mon, 0, 1);
-  let s = 28.35 + 1.10 * seasonal(lat, t);
-  // subtropical cooling towards the south
-  s -= 0.085 * pow(max(0, -lat - 4), 1.45);
-  // SW monsoon upwelling — Somali & Oman coasts, Kerala shelf
-  s -= (5.7 * g2(lon, lat, 51.5, 9, 45, 60) + 3.5 * g2(lon, lat, 58.5, 19, 55, 34)
-      + 1.5 * g2(lon, lat, 75.5, 9, 14, 30)) * sw;
-  // NE monsoon: dry continental air cools the northern basins
-  s -= (3.3 * g2(lon, lat, 64, 22, 150, 60) + 1.9 * g2(lon, lat, 89, 20, 110, 45)) * ne;
-  // Bay of Bengal fresh-capped warm pool
-  s += 0.60 * g2(lon, lat, 88, 13, 90, 50);
-  // pre-monsoon (Apr–May) basin-wide warm pool
-  s += 1.30 * g2(lon, lat, 78, 8, 520, 240) * clamp(cos(TAU * (t - 0.34)), 0, 1);
-  s += 0.40 * eddy(lon, lat, t);
-  return s;
+async function fetchBin(url) {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(`fetch ${url}: ${r.status}`);
+  return new Int16Array(await r.arrayBuffer());
 }
 
-// ---- mixed-layer depth ------------------------------------------------------
-export function mldF(lon, lat, t) {
-  const mon = monsoon(t);
-  const sw = clamp(mon, 0, 1), ne = clamp(-mon, 0, 1);
-  return 21
-    + 48 * sw * g2(lon, lat, 62, 12, 420, 240)          // SW monsoon wind mixing
-    + 31 * ne * g2(lon, lat, 64, 21, 190, 70)           // winter convection, N Arabian Sea
-    + 13 * sw * g2(lon, lat, 88, 13, 220, 130)
-    + 16 * exp(-(lat + 13) * (lat + 13) / 320) * clamp(-seasonal(lat, t), 0, 1)
-    + 9 * clamp(eddy2(lon, lat, t), 0, 1);
-}
-function thermoScale(lon, lat, t) {
-  return 102 + 58 * exp(-lat * lat / 350) + 16 * eddy2(lon, lat, t) + 12 * monsoon(t) * exp(-(lat - 10) * (lat - 10) / 300);
-}
-
-export function tempF(lon, lat, d, t) {
-  const sst = sstF(lon, lat, t);
-  const deff = max(0, d - mldF(lon, lat, t));
-  const th = thermoScale(lon, lat, t);
-  return 1.15 + (sst - 1.15) * (0.74 * exp(-deff / th) + 0.26 * exp(-deff / 1150));
-}
-
-// ---- salinity ---------------------------------------------------------------
-export function salF(lon, lat, d, t) {
-  const mon = monsoon(t);
-  const asW = g2(lon, lat, 63, 17, 140, 110);
-  const bobW = clamp(g2(lon, lat, 89, 16, 85, 60) + 0.7 * g2(lon, lat, 97, 9, 70, 70), 0, 1);
-  // Bay of Bengal freshening peaks after the monsoon (Sep–Nov river discharge)
-  const flood = 0.55 + 0.45 * cos(TAU * (t - 0.78));
-  // Arabian Sea salinity maximum builds through the dry NE monsoon
-  const dry = 0.60 + 0.40 * clamp(-mon, 0, 1);
-  const sss = 35.10 + 1.40 * asW * dry - 3.20 * bobW * flood
-            - 0.012 * max(0, -lat - 5) + 0.10 * eddy(lon, lat, t);
-  const halo = 400 + (70 - 400) * bobW;
-  return 34.73 + (sss - 34.73) * exp(-d / halo)
-       + 0.55 * asW * exp(-(d - 125) * (d - 125) / 14000);
-}
-
-// ---- currents (full monsoon reversal) ---------------------------------------
-export function currentF(lon, lat, d, t) {
-  const mon = monsoon(t);
-  const sw = clamp(mon, 0, 1), ne = clamp(-mon, 0, 1);
-  const jet = transitionPeak(t);
-  let u = 0, v = 0, g, dx, dy;
-
-  // Somali Current — NE-ward jet in the SW monsoon, reversed SW-ward in the NE monsoon
-  g = g2(lon, lat, 45, 1, 18, 40);   u += (0.95 * sw - 0.42 * ne) * g; v += (1.15 * sw - 0.52 * ne) * g;
-  g = g2(lon, lat, 51, 7, 25, 30);   u += (1.35 * sw - 0.48 * ne) * g; v += (0.75 * sw - 0.32 * ne) * g;
-  // Great Whirl — anticyclonic gyre that exists only during the SW monsoon
-  dx = lon - 53.5; dy = lat - 8.5; g = exp(-(dx * dx + dy * dy) / 14) * sw;
-  u += 0.60 * dy * g; v -= 0.60 * dx * g;
-  // Summer / Winter Monsoon Current south of India (eastward ⇄ westward)
-  g = exp(-(lat - 6) * (lat - 6) / 70) * exp(-(lon - 79) * (lon - 79) / 700);
-  u += (0.58 * sw - 0.52 * ne) * g;
-  // SW monsoon drift across the Arabian Sea
-  u += 0.42 * sw * exp(-(lat - 9) * (lat - 9) / 60) * exp(-(lon - 66) * (lon - 66) / 250);
-  // West India Coastal Current — poleward in winter, equatorward in summer
-  g = g2(lon, lat, 71.5, 14, 11, 90); v += (0.36 * ne - 0.30 * sw) * g;
-  // East India Coastal Current — northeastward in spring, reversed in autumn
-  g = g2(lon, lat, 82.5, 15, 11, 80); v += 0.42 * sin(TAU * (t - 0.16)) * g;
-  // Wyrtki Jets — strong eastward equatorial jets at both transitions
-  u += 0.85 * jet * exp(-lat * lat / 9) * exp(-(lon - 78) * (lon - 78) / 1400);
-  // South Equatorial Current — persistent westward flow
-  u -= 0.55 * exp(-(lat + 14) * (lat + 14) / 40);
-  // East African Coastal Current — always northward
-  g = g2(lon, lat, 41.5, -8, 8, 120); v += 0.50 * g; u += 0.12 * g;
-  // Bay of Bengal gyre — cyclonic in summer, anticyclonic in winter
-  dx = lon - 87; dy = lat - 11; g = exp(-(dx * dx + dy * dy) / 70) * (0.11 + 0.09 * mon);
-  u += -1.5 * dy * g * 0.1; v += 1.5 * dx * g * 0.1;
-  // mesoscale eddy field
-  u += 0.26 * sin(lat * 0.55 + lon * 0.2 + t * TAU) * cos(lon * 0.33 - t * 4.0);
-  v += 0.26 * cos(lat * 0.5 - lon * 0.27 + 2.0 + t * 5.0) * sin(lon * 0.4 + t * 3.0);
-
-  const fac = exp(-d / 260) + 0.06 * exp(-d / 1200);
-  u *= fac; v *= fac;
-  // Equatorial Undercurrent — core near 90 m, strongest in Feb–Apr
-  u += 0.34 * (0.55 + 0.45 * cos(TAU * (t - 0.20))) * exp(-lat * lat / 6) * exp(-(d - 90) * (d - 90) / 6000);
-  return [u, v];
-}
-export function speedF(lon, lat, d, t) { const [u, v] = currentF(lon, lat, d, t); return sqrt(u * u + v * v); }
-
-// ---- chlorophyll (seasonal blooms) -----------------------------------------
-export function chlF(lon, lat, d, t, bathy) {
-  const mon = monsoon(t);
-  const sw = clamp(mon, 0, 1), ne = clamp(-mon, 0, 1);
-  // SW monsoon upwelling blooms: Somalia, Oman, Kerala
-  const upw = (2.6 * g2(lon, lat, 51.5, 9, 45, 60) + 1.9 * g2(lon, lat, 58.5, 19, 55, 34)
-             + 0.9 * g2(lon, lat, 75.5, 9, 14, 30)) * sw;
-  // NE monsoon convective bloom of the northern Arabian Sea (Jan–Feb)
-  const winter = 1.5 * g2(lon, lat, 64, 21, 190, 65) * ne;
-  const coast = bathy !== undefined ? exp(-max(0, -bathy) / 350) : 0;
-  const chlS = 0.07 + upw + winter + 1.1 * coast
-    + 1.4 * g2(lon, lat, 90, 19.5, 60, 18) * (0.6 + 0.4 * clamp(cos(TAU * (t - 0.72)), 0, 1))
-    + 0.15 * max(0, eddy(lon, lat, t));
-  const dcm = 55 + 30 * (1 - clamp(chlS, 0, 1));
-  return max(0.01, chlS * exp(-d / 35) + (0.32 + 0.4 * min(chlS, 1.4)) * exp(-(d - dcm) * (d - dcm) / 2600) * exp(-d / 600));
-}
-
-// ---- dissolved oxygen ------------------------------------------------------
-export function oxyF(lon, lat, d, t) {
-  const mon = monsoon(t);
-  const omz = clamp(0.9 * g2(lon, lat, 65, 17, 220, 130) + 0.78 * g2(lon, lat, 88, 15, 160, 90), 0, 1);
-  const vent = 1.0 + 0.06 * clamp(-mon, 0, 1);      // winter mixing ventilates the surface layer
-  const o = 208 * vent * exp(-pow(d / 95, 1.25)) + 155 * (1 - exp(-d / 2200))
-          - 172 * omz * (1 + 0.07 * clamp(mon, 0, 1)) * exp(-pow((d - 480) / 430, 2));
-  return clamp(o, 2, 235);
-}
-
-export function fieldValue(varId, lon, lat, d, t, bathy) {
-  switch (varId) {
-    case 'temp': return tempF(lon, lat, d, t);
-    case 'sal': return salF(lon, lat, d, t);
-    case 'speed': return speedF(lon, lat, d, t);
-    case 'chl': return chlF(lon, lat, d, t, bathy);
-    case 'oxy': return oxyF(lon, lat, d, t);
+/** Fetch a pre-gzipped asset and inflate it with the native
+ *  DecompressionStream (browser AND Cloudflare Workers). Detects the gzip
+ *  magic bytes so a server that already inflated the body (Content-Encoding
+ *  handling) still works. */
+async function fetchGzI8(url) {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(`fetch ${url}: ${r.status}`);
+  const raw = await r.arrayBuffer();
+  const u8 = new Uint8Array(raw);
+  if (u8.length > 2 && u8[0] === 0x1f && u8[1] === 0x8b) {
+    const ds = new DecompressionStream('gzip');
+    const buf = await new Response(new Blob([raw]).stream().pipeThrough(ds)).arrayBuffer();
+    return new Int8Array(buf);
   }
-  return 0;
+  return new Int8Array(raw);   // server inflated it transparently
 }
 
-/** Annual mean of a field at a point — 6-phase quadrature (mirrors the GLSL) */
-export const ANOM_SAMPLES = 6;
-export function fieldMean(varId, lon, lat, d, bathy) {
-  let s = 0;
-  for (let i = 0; i < ANOM_SAMPLES; i++) s += fieldValue(varId, lon, lat, d, (i + 0.5) / ANOM_SAMPLES, bathy);
-  return s / ANOM_SAMPLES;
+// v3 fast path: per-block int8 atlases, pre-gzipped (≈5 MB total transfer
+// instead of 19.5 MB) — decompressed natively, decoded to the exact same
+// Float32 layout. Falls back to the v2 int16 atlases automatically.
+async function loadV3(base) {
+  const mr = await fetch(`${base}/grid_meta_v3.json`);
+  if (!mr.ok) throw new Error('v3 meta unavailable');
+  if (typeof DecompressionStream === 'undefined') throw new Error('no DecompressionStream');
+  const meta = await mr.json();
+  const g = meta.grid;
+  const names = ['temp', 'sal', 'oxy', 'u', 'v'];
+  const bins = await Promise.all([
+    ...names.map(n => fetchGzI8(`${base}/${n}.i8.bin.gz`)),
+    fetchGzI8(`${base}/chl.i8.bin.gz`)
+  ]);
+  const bufs = {};
+  names.forEach((n, i) => {
+    const vm = meta.vars[n];
+    bufs[n] = decodeAtlasI8(bins[i], vm.scales, vm.offsets, g.ny, g.nx, g.months, g.nz);
+  });
+  const cm = meta.chl;
+  const chlData = decodeAtlasI8(bins[names.length], cm.scales, cm.offsets, cm.ny, cm.nx, cm.months, 1);
+  return { meta, bufs, cm, chlData };
+}
+
+async function loadV2(base) {
+  const meta = await (await fetch(`${base}/grid_meta.json`)).json();
+  const names = ['temp', 'sal', 'oxy', 'u', 'v'];
+  const bins = await Promise.all([
+    ...names.map(n => fetchBin(`${base}/${n}.bin`)),
+    fetchBin(`${base}/chl.bin`)
+  ]);
+  const bufs = {};
+  names.forEach((n, i) => {
+    const { scale, offset } = meta.vars[n];
+    bufs[n] = decodeAtlas(bins[i], meta.vars[n].scale, meta.vars[n].offset);
+  });
+  const cm = meta.chl;
+  const chlData = decodeAtlas(bins[names.length], cm.scale, cm.offset); // log10 values
+  return { meta, bufs, cm, chlData };
+}
+
+/**
+ * Load the packed real-data atlases + metadata. base = URL prefix of the
+ * static data directory (default works for the browser; the Worker passes
+ * an absolute URL).
+ */
+export async function loadRealData(base = '/static/data/real') {
+  if (REAL.ready) return REAL;
+  let pack;
+  try {
+    pack = await loadV3(base);
+    REAL.encoding = 'i8-blocks+gzip (v3, ~5 MB transfer)';
+  } catch (e) {
+    pack = await loadV2(base);
+    REAL.encoding = 'int16 (v2 fallback)';
+  }
+  const lut = buildChlLUT();
+  REAL.meta = pack.meta;
+  REAL.atlases = pack.bufs;
+  REAL.chl = { data: pack.chlData, meta: pack.cm, lut };
+  REAL.lut = lut;
+  REAL.sampler = createSampler(pack.bufs, REAL.chl);
+  REAL.ready = true;
+  return REAL;
+}
+
+const need = () => {
+  if (!REAL.ready) throw new Error('ocean-model: real data not loaded — call loadRealData() first');
+  return REAL.sampler;
+};
+
+// ---------------------------------------------------------------------------
+// Samplers (same signatures as before — now backed by real datasets)
+// ---------------------------------------------------------------------------
+export function sstF(lon, lat, t) { return need().temp(lon, lat, 0, t); }
+export function mldF(lon, lat, t) { return need().mld(lon, lat, t); }
+export function tempF(lon, lat, d, t) { return need().temp(lon, lat, d, t); }
+export function salF(lon, lat, d, t) { return need().sal(lon, lat, d, t); }
+export function currentF(lon, lat, d, t) { return need().current(lon, lat, d, t); }
+export function speedF(lon, lat, d, t) { return need().speed(lon, lat, d, t); }
+export function chlF(lon, lat, d, t /*, bathy */) { return need().chl(lon, lat, d, t); }
+export function oxyF(lon, lat, d, t) { return need().oxy(lon, lat, d, t); }
+
+export function fieldValue(varId, lon, lat, d, t /*, bathy */) {
+  return need().value(varId, lon, lat, d, t);
+}
+/** Annual mean at a point (block 12 of the atlas — true 12-month mean) */
+export const ANOM_SAMPLES = 12;
+export function fieldMean(varId, lon, lat, d /*, bathy */) {
+  return need().annual(varId, lon, lat, d);
 }
 /** Departure from the annual mean — the "anomaly" view */
-export function fieldAnomaly(varId, lon, lat, d, t, bathy) {
-  return fieldValue(varId, lon, lat, d, t, bathy) - fieldMean(varId, lon, lat, d, bathy);
+export function fieldAnomaly(varId, lon, lat, d, t /*, bathy */) {
+  return need().anomaly(varId, lon, lat, d, t);
 }
 export function fieldSampleJS(varId, lon, lat, d, t, bathy, anomaly) {
-  return anomaly ? fieldAnomaly(varId, lon, lat, d, t, bathy) : fieldValue(varId, lon, lat, d, t, bathy);
+  const s = need();
+  return anomaly ? s.anomaly(varId, lon, lat, d, t) : s.value(varId, lon, lat, d, t);
 }
 
 // Potential density anomaly σθ (kg/m³) — simplified UNESCO EOS-80 at p=0
@@ -273,169 +275,9 @@ export function sigmaTheta(S, T) {
   return rw + A * S + B * S * sqrt(S) + C * S * S - 1000;
 }
 
-// ---------------------------------------------------------------------------
-// GLSL implementation (identical formulation) — shared shader chunk
-// uBathy: R32F texture of seafloor elevation (m, negative = ocean depth)
-// ---------------------------------------------------------------------------
-export const FIELD_GLSL = /* glsl */`
-uniform sampler2D uBathy;
-uniform sampler2D uCmap;
-uniform float uTimeN;      // normalized year phase 0..1
-uniform int   uVarId;      // 0 temp 1 sal 2 speed 3 chl 4 oxy
-uniform vec2  uRange;      // colormap min/max
-uniform float uLogScale;   // 1 = log
-uniform float uAnomaly;    // 1 = show departure from the annual mean
-
-const float TAU = 6.283185307;
-const vec2 LL0 = vec2(38.0, -28.0);
-const vec2 LLS = vec2(74.0, 58.0);
-
-float bathyAt(vec2 ll) {
-  vec2 uv = (ll - LL0) / LLS;
-  return texture2D(uBathy, uv).r;
-}
-float g2f(vec2 p, vec2 c, vec2 s) { vec2 d = p - c; return exp(-(d.x*d.x/s.x + d.y*d.y/s.y)); }
-
-float monsoonF(float t) { return sin(TAU * (t - 0.29)); }
-float seasonalF(float lat, float t) {
-  float sN = cos(TAU * (t - 0.37));
-  float sS = cos(TAU * (t - 0.13));
-  return mix(sS, sN, smoothstep(-14.0, 10.0, lat));
-}
-float transitionPeakF(float t) { return pow(max(0.0, cos(2.0 * TAU * (t - 0.36))), 4.0); }
-
-float eddyF(vec2 ll, float t) {
-  return sin(ll.x*0.35 + sin(ll.y*0.30)*2.2 + t*TAU) *
-         cos(ll.y*0.42 - sin(ll.x*0.25)*1.3 - t*4.398 + 1.7);
-}
-float eddy2F(vec2 ll, float t) {
-  return sin(ll.x*0.22 - t*4.0 + 2.0) * cos(ll.y*0.27 + t*3.0 - ll.x*0.06);
-}
-
-float sstFn(vec2 ll, float t) {
-  float mon = monsoonF(t);
-  float sw = clamp(mon, 0.0, 1.0);
-  float ne = clamp(-mon, 0.0, 1.0);
-  float s = 28.35 + 1.10 * seasonalF(ll.y, t);
-  s -= 0.085 * pow(max(0.0, -ll.y - 4.0), 1.45);
-  s -= (5.7*g2f(ll, vec2(51.5, 9.0), vec2(45.0, 60.0))
-      + 3.5*g2f(ll, vec2(58.5, 19.0), vec2(55.0, 34.0))
-      + 1.5*g2f(ll, vec2(75.5, 9.0), vec2(14.0, 30.0))) * sw;
-  s -= (3.3*g2f(ll, vec2(64.0, 22.0), vec2(150.0, 60.0))
-      + 1.9*g2f(ll, vec2(89.0, 20.0), vec2(110.0, 45.0))) * ne;
-  s += 0.60*g2f(ll, vec2(88.0, 13.0), vec2(90.0, 50.0));
-  s += 1.30*g2f(ll, vec2(78.0, 8.0), vec2(520.0, 240.0)) * clamp(cos(TAU*(t - 0.34)), 0.0, 1.0);
-  s += 0.40*eddyF(ll, t);
-  return s;
-}
-float mldFn(vec2 ll, float t) {
-  float mon = monsoonF(t);
-  float sw = clamp(mon, 0.0, 1.0);
-  float ne = clamp(-mon, 0.0, 1.0);
-  return 21.0
-    + 48.0*sw*g2f(ll, vec2(62.0, 12.0), vec2(420.0, 240.0))
-    + 31.0*ne*g2f(ll, vec2(64.0, 21.0), vec2(190.0, 70.0))
-    + 13.0*sw*g2f(ll, vec2(88.0, 13.0), vec2(220.0, 130.0))
-    + 16.0*exp(-pow(ll.y + 13.0, 2.0)/320.0)*clamp(-seasonalF(ll.y, t), 0.0, 1.0)
-    + 9.0*clamp(eddy2F(ll, t), 0.0, 1.0);
-}
-float tempFn(vec2 ll, float d, float t) {
-  float sst = sstFn(ll, t);
-  float mld = mldFn(ll, t);
-  float th  = 102.0 + 58.0*exp(-ll.y*ll.y/350.0) + 16.0*eddy2F(ll, t)
-            + 12.0*monsoonF(t)*exp(-pow(ll.y-10.0, 2.0)/300.0);
-  float de  = max(0.0, d - mld);
-  return 1.15 + (sst - 1.15)*(0.74*exp(-de/th) + 0.26*exp(-de/1150.0));
-}
-float salFn(vec2 ll, float d, float t) {
-  float mon = monsoonF(t);
-  float asW = g2f(ll, vec2(63.0, 17.0), vec2(140.0, 110.0));
-  float bobW = clamp(g2f(ll, vec2(89.0, 16.0), vec2(85.0, 60.0)) + 0.7*g2f(ll, vec2(97.0, 9.0), vec2(70.0, 70.0)), 0.0, 1.0);
-  float flood = 0.55 + 0.45*cos(TAU*(t - 0.78));
-  float dry = 0.60 + 0.40*clamp(-mon, 0.0, 1.0);
-  float sss = 35.10 + 1.40*asW*dry - 3.20*bobW*flood - 0.012*max(0.0, -ll.y - 5.0) + 0.10*eddyF(ll, t);
-  float halo = mix(400.0, 70.0, bobW);
-  return 34.73 + (sss - 34.73)*exp(-d/halo) + 0.55*asW*exp(-pow(d - 125.0, 2.0)/14000.0);
-}
-vec2 curFn(vec2 ll, float d, float t) {
-  float mon = monsoonF(t);
-  float sw = clamp(mon, 0.0, 1.0);
-  float ne = clamp(-mon, 0.0, 1.0);
-  float jet = transitionPeakF(t);
-  float u = 0.0; float v = 0.0; float g;
-
-  g = g2f(ll, vec2(45.0, 1.0), vec2(18.0, 40.0));  u += (0.95*sw - 0.42*ne)*g; v += (1.15*sw - 0.52*ne)*g;
-  g = g2f(ll, vec2(51.0, 7.0), vec2(25.0, 30.0));  u += (1.35*sw - 0.48*ne)*g; v += (0.75*sw - 0.32*ne)*g;
-  vec2 dgw = ll - vec2(53.5, 8.5); g = exp(-dot(dgw, dgw)/14.0)*sw;
-  u += 0.60*dgw.y*g; v -= 0.60*dgw.x*g;
-  g = exp(-pow(ll.y - 6.0, 2.0)/70.0)*exp(-pow(ll.x - 79.0, 2.0)/700.0);
-  u += (0.58*sw - 0.52*ne)*g;
-  u += 0.42*sw*exp(-pow(ll.y - 9.0, 2.0)/60.0)*exp(-pow(ll.x - 66.0, 2.0)/250.0);
-  g = g2f(ll, vec2(71.5, 14.0), vec2(11.0, 90.0)); v += (0.36*ne - 0.30*sw)*g;
-  g = g2f(ll, vec2(82.5, 15.0), vec2(11.0, 80.0)); v += 0.42*sin(TAU*(t - 0.16))*g;
-  u += 0.85*jet*exp(-ll.y*ll.y/9.0)*exp(-pow(ll.x - 78.0, 2.0)/1400.0);
-  u -= 0.55*exp(-pow(ll.y + 14.0, 2.0)/40.0);
-  g = g2f(ll, vec2(41.5, -8.0), vec2(8.0, 120.0)); v += 0.50*g; u += 0.12*g;
-  vec2 db = ll - vec2(87.0, 11.0); g = exp(-dot(db, db)/70.0)*(0.11 + 0.09*mon);
-  u += -0.15*db.y*g; v += 0.15*db.x*g;
-  u += 0.26*sin(ll.y*0.55 + ll.x*0.2 + t*TAU)*cos(ll.x*0.33 - t*4.0);
-  v += 0.26*cos(ll.y*0.5 - ll.x*0.27 + 2.0 + t*5.0)*sin(ll.x*0.4 + t*3.0);
-
-  float fac = exp(-d/260.0) + 0.06*exp(-d/1200.0);
-  u *= fac; v *= fac;
-  u += 0.34*(0.55 + 0.45*cos(TAU*(t - 0.20)))*exp(-ll.y*ll.y/6.0)*exp(-pow(d - 90.0, 2.0)/6000.0);
-  return vec2(u, v);
-}
-float chlFn(vec2 ll, float d, float t) {
-  float mon = monsoonF(t);
-  float sw = clamp(mon, 0.0, 1.0);
-  float ne = clamp(-mon, 0.0, 1.0);
-  float upw = (2.6*g2f(ll, vec2(51.5, 9.0), vec2(45.0, 60.0))
-             + 1.9*g2f(ll, vec2(58.5, 19.0), vec2(55.0, 34.0))
-             + 0.9*g2f(ll, vec2(75.5, 9.0), vec2(14.0, 30.0))) * sw;
-  float winter = 1.5*g2f(ll, vec2(64.0, 21.0), vec2(190.0, 65.0)) * ne;
-  float b = bathyAt(ll);
-  float coast = exp(-max(0.0, -b)/350.0);
-  float chlS = 0.07 + upw + winter + 1.1*coast
-    + 1.4*g2f(ll, vec2(90.0, 19.5), vec2(60.0, 18.0))*(0.6 + 0.4*clamp(cos(TAU*(t - 0.72)), 0.0, 1.0))
-    + 0.15*max(0.0, eddyF(ll, t));
-  float dcm = 55.0 + 30.0*(1.0 - clamp(chlS, 0.0, 1.0));
-  return max(0.01, chlS*exp(-d/35.0) + (0.32 + 0.4*min(chlS, 1.4))*exp(-pow(d - dcm, 2.0)/2600.0)*exp(-d/600.0));
-}
-float oxyFn(vec2 ll, float d, float t) {
-  float mon = monsoonF(t);
-  float omz = clamp(0.9*g2f(ll, vec2(65.0, 17.0), vec2(220.0, 130.0)) + 0.78*g2f(ll, vec2(88.0, 15.0), vec2(160.0, 90.0)), 0.0, 1.0);
-  float vent = 1.0 + 0.06*clamp(-mon, 0.0, 1.0);
-  float o = 208.0*vent*exp(-pow(d/95.0, 1.25)) + 155.0*(1.0 - exp(-d/2200.0))
-          - 172.0*omz*(1.0 + 0.07*clamp(mon, 0.0, 1.0))*exp(-pow((d - 480.0)/430.0, 2.0));
-  return clamp(o, 2.0, 235.0);
-}
-float fieldFn(vec2 ll, float d, float t) {
-  if (uVarId == 0) return tempFn(ll, d, t);
-  if (uVarId == 1) return salFn(ll, d, t);
-  if (uVarId == 2) return length(curFn(ll, d, t));
-  if (uVarId == 3) return chlFn(ll, d, t);
-  return oxyFn(ll, d, t);
-}
-/** Field sample honouring the anomaly toggle (6-phase annual mean) */
-float fieldSample(vec2 ll, float d, float t) {
-  float v = fieldFn(ll, d, t);
-  if (uAnomaly > 0.5) {
-    float m = 0.0;
-    for (int i = 0; i < 6; i++) m += fieldFn(ll, d, (float(i) + 0.5) / 6.0);
-    v -= m / 6.0;
-  }
-  return v;
-}
-float normValue(float v) {
-  if (uLogScale > 0.5) {
-    float lmin = log(max(uRange.x, 1e-4)); float lmax = log(max(uRange.y, 1e-3));
-    return clamp((log(max(v, 1e-4)) - lmin) / (lmax - lmin), 0.0, 1.0);
-  }
-  return clamp((v - uRange.x) / (uRange.y - uRange.x), 0.0, 1.0);
-}
-vec3 cmapColor(float v) { return texture2D(uCmap, vec2(normValue(v), 0.5)).rgb; }
-`;
+// GLSL chunk (real-data atlas sampling) — re-exported from grid-core
+export const FIELD_GLSL = CORE_GLSL;
+export { GRID, DEPTHS, LUT_N };
 
 // world <-> geographic helpers -----------------------------------------------
 export function toWorld(lon, lat) { return [lon - DOMAIN.cx, -(lat - DOMAIN.cz)]; }

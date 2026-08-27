@@ -1,12 +1,13 @@
 // ============================================================================
-// VARUNA — Model field renderers
-//  · Depth slice  : GPU plane evaluating the field shader at depth D
+// VARUNA — Model field renderers (real-data atlases)
+//  · Depth slice  : GPU plane sampling the real-data atlas at depth D
 //  · Volume       : stack of translucent GPU slices (volumetric scattering feel)
 //  · Section      : vertical curtain along a great-line transect
-//  · Isosurface   : CPU marching cubes over the analytic field
+//  · Isosurface   : CPU marching cubes over the real gridded field
 // ============================================================================
 import * as THREE from 'three';
-import { DOMAIN, FIELD_GLSL, VARIABLES, VAR_INDEX, fieldSampleJS, toWorld } from './ocean-model.js';
+import { DOMAIN, FIELD_GLSL, VARIABLES, VAR_INDEX, fieldSampleJS, toWorld, REAL, GRID } from './ocean-model.js';
+import { LUT_N } from './grid-core.js';
 import { Bathy } from './bathy.js';
 import { cmapBytes } from './colormaps.js';
 import { Scene, W, H } from './scene.js';
@@ -14,12 +15,26 @@ import { Scene, W, H } from './scene.js';
 const COMMON_UNIFORMS = () => ({
   uBathy: { value: Scene.bathyTex },
   uCmap: { value: null },
+  uAtlas: { value: null },
+  uChlSurf: { value: null },
+  uLut1: { value: null },
+  uLut2: { value: null },
+  uChlGeo1: { value: new THREE.Vector4(38, -28, 0.5, 0.5) },
+  uChlGeo2: { value: new THREE.Vector2(148, 116) },
   uTimeN: { value: 0.5 },
   uVarId: { value: 0 },
   uRange: { value: new THREE.Vector2(0, 32) },
   uLogScale: { value: 0 },
   uAnomaly: { value: 0 }
 });
+
+function makeFloatTex(data, w, h) {
+  const tex = new THREE.DataTexture(data, w, h, THREE.RedFormat, THREE.FloatType);
+  tex.magFilter = THREE.NearestFilter;   // shader does its own bilinear
+  tex.minFilter = THREE.NearestFilter;
+  tex.needsUpdate = true;
+  return tex;
+}
 
 export const Fields = {
   group: null,
@@ -34,6 +49,7 @@ export const Fields = {
     Scene.scene.add(this.group);
     this.cmapTex = new THREE.DataTexture(cmapBytes('thermal'), 256, 1, THREE.RGBAFormat);
     this.cmapTex.needsUpdate = true;
+    this.buildDataTextures();
     this.buildSlice();
     this.buildVolume();
     this.buildSection();
@@ -41,7 +57,49 @@ export const Fields = {
     this.group.add(this.isoGroup);
   },
 
-  registerUniforms(u) { u.uCmap.value = this.cmapTex; this.uniformSets.push(u); },
+  // upload the decoded real-data atlases as float textures
+  buildDataTextures() {
+    const AW = GRID.nz * GRID.nx, AH = GRID.months * GRID.ny;
+    const a = REAL.atlases;
+    // per-texel speed atlas |u,v| for the GPU
+    const spd = new Float32Array(a.u.length);
+    for (let i = 0; i < spd.length; i++) {
+      const u = a.u[i], v = a.v[i];
+      spd[i] = Math.sqrt(u * u + v * v);
+    }
+    this.atlasTex = {
+      temp: makeFloatTex(a.temp, AW, AH),
+      sal: makeFloatTex(a.sal, AW, AH),
+      speed: makeFloatTex(spd, AW, AH),
+      chl: null,                          // chl uses uChlSurf path in the shader
+      oxy: makeFloatTex(a.oxy, AW, AH)
+    };
+    this.atlasTex.chl = this.atlasTex.temp;   // placeholder binding (unused branch)
+    const cm = REAL.chl.meta;
+    this.chlSurfTex = makeFloatTex(REAL.chl.data, cm.nx, cm.ny * 12);
+    const mkLut = (arr) => {
+      const t = new THREE.DataTexture(arr, LUT_N, 1, THREE.RGBAFormat, THREE.FloatType);
+      t.magFilter = THREE.LinearFilter;
+      t.minFilter = THREE.LinearFilter;
+      t.needsUpdate = true;
+      return t;
+    };
+    this.lut1Tex = mkLut(REAL.lut.lut1);
+    this.lut2Tex = mkLut(REAL.lut.lut2);
+    this.chlGeo1 = new THREE.Vector4(cm.lon0c, cm.lat0c, cm.dx, cm.dy);
+    this.chlGeo2 = new THREE.Vector2(cm.nx, cm.ny);
+  },
+
+  registerUniforms(u) {
+    u.uCmap.value = this.cmapTex;
+    u.uAtlas.value = this.atlasTex.temp;
+    u.uChlSurf.value = this.chlSurfTex;
+    u.uLut1.value = this.lut1Tex;
+    u.uLut2.value = this.lut2Tex;
+    u.uChlGeo1.value.copy(this.chlGeo1);
+    u.uChlGeo2.value.copy(this.chlGeo2);
+    this.uniformSets.push(u);
+  },
 
   // ------------------------------------------------------------ depth slice
   buildSlice() {
@@ -383,7 +441,11 @@ export const Fields = {
   // ------------------------------------------------------------- API
   setVariable(varId) {
     const vi = VAR_INDEX[varId];
-    for (const u of this.uniformSets) u.uVarId.value = vi;
+    const tex = this.atlasTex[varId] || this.atlasTex.temp;
+    for (const u of this.uniformSets) {
+      u.uVarId.value = vi;
+      u.uAtlas.value = tex;
+    }
   },
   setTime(tn) { for (const u of this.uniformSets) u.uTimeN.value = tn; },
   setAnomaly(on) { for (const u of this.uniformSets) u.uAnomaly.value = on ? 1 : 0; },

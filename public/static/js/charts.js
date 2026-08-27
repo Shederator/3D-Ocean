@@ -647,3 +647,225 @@ export function drawStormIntensity(canvas, track, { height = 120 } = {}) {
   ctx.fillText(track[track.length - 1]?.time?.slice(0, 10) || '', padL + pw, h - 5);
   ctx.fillText('kt', padL + pw - 4, padT + 11);
 }
+
+/**
+ * Live forecast intensity chart: observed past (solid), model forecast
+ * (dashed accent), verifying best track (thin white) — x axis = lead hours.
+ * Rows: [{tau_h, wind_kt}] each.
+ */
+export function drawForecastIntensity(canvas, { past = [], fc = [], verify = [] } = {}, { height = 130 } = {}) {
+  const { ctx, w, h } = setupCanvas(canvas, height);
+  const padL = 34, padR = 10, padT = 8, padB = 18;
+  const pw = w - padL - padR, ph = h - padT - padB;
+  const all = [...past, ...fc, ...verify];
+  if (!all.length) return;
+  const t0 = Math.min(...all.map(p => p.tau_h)), t1 = Math.max(...all.map(p => p.tau_h), 12);
+  const wmax = Math.max(70, Math.max(...all.map(p => p.wind_kt || 0)) * 1.12);
+  const X = t => padL + ((t - t0) / Math.max(1, t1 - t0)) * pw;
+  const Y = v => padT + (1 - v / wmax) * ph;
+  ctx.font = FONT;
+  const bands = [[17, '#7fa8cc22'], [34, '#d4bc5c22'], [48, '#e0975f26'], [64, '#d98a6a26'], [90, '#c0513826'], [120, '#8f1d1a2e']];
+  for (let b = 0; b < bands.length; b++) {
+    const lo = bands[b][0], hi = b < bands.length - 1 ? bands[b + 1][0] : wmax;
+    if (lo > wmax) break;
+    ctx.fillStyle = bands[b][1];
+    ctx.fillRect(padL, Y(Math.min(hi, wmax)), pw, Y(lo) - Y(Math.min(hi, wmax)));
+  }
+  for (const tv of [34, 64, 90, 120]) {
+    if (tv > wmax) continue;
+    ctx.strokeStyle = GRID;
+    ctx.beginPath(); ctx.moveTo(padL, Y(tv)); ctx.lineTo(padL + pw, Y(tv)); ctx.stroke();
+    ctx.fillStyle = TXT; ctx.textAlign = 'right'; ctx.fillText(String(tv), padL - 4, Y(tv) + 3);
+  }
+  // analysis-time divider
+  ctx.strokeStyle = 'rgba(255,255,255,0.30)';
+  ctx.setLineDash([2, 3]);
+  ctx.beginPath(); ctx.moveTo(X(0), padT); ctx.lineTo(X(0), padT + ph); ctx.stroke();
+  ctx.setLineDash([]);
+  const line = (rows, color, width, dash) => {
+    if (rows.length < 2) return;
+    ctx.strokeStyle = color; ctx.lineWidth = width;
+    if (dash) ctx.setLineDash(dash);
+    ctx.beginPath();
+    rows.forEach((p, i) => { const x = X(p.tau_h), y = Y(p.wind_kt || 0); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); });
+    ctx.stroke(); ctx.setLineDash([]);
+  };
+  line(past, '#e0975f', 2);
+  line(verify.length ? [past[past.length - 1], ...verify] : [], 'rgba(255,255,255,0.55)', 1.2);
+  line(fc, '#d98a6a', 2, [5, 3]);
+  ctx.strokeStyle = AXIS; ctx.strokeRect(padL, padT, pw, ph);
+  ctx.fillStyle = TXT;
+  if (t0 < 0) { ctx.textAlign = 'left'; ctx.fillText(`${t0} h`, padL, h - 5); }
+  ctx.textAlign = t0 < 0 ? 'center' : 'left';
+  ctx.fillText('analysis', t0 < 0 ? X(0) : padL, h - 5);
+  ctx.textAlign = 'right'; ctx.fillText(`+${t1} h`, padL + pw, h - 5);
+  ctx.fillText('kt', padL + pw - 4, padT + 11);
+}
+
+/**
+ * Annual cyclone-risk strip: 73-pentad OGP curve on a month axis, real
+ * genesis dates as ticks with collision-decluttered, row-staggered labels,
+ * and a marker at the current pentad.
+ * risk: Float32Array(73) 0..1; ticks: [{pentad, name}].
+ */
+export function drawRiskStrip(canvas, risk, ticks, current, { height = 92 } = {}) {
+  const { ctx, w, h } = setupCanvas(canvas, height);
+  const padL = 4, padR = 4;
+  const plotY = 5, plotH = 42;                 // risk curve area
+  const rowY = [plotY + plotH + 15, plotY + plotH + 26];  // two staggered label rows
+  const monY = h - 4;                          // month letters baseline
+  const X = p => padL + (p / 72) * (w - padL - padR);
+  ctx.font = FONT;
+
+  // month axis: alternating bands + boundary gridlines + centred letters
+  const MD = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334, 365];
+  const ML = ['J', 'F', 'M', 'A', 'M', 'J', 'J', 'A', 'S', 'O', 'N', 'D'];
+  for (let m = 0; m < 12; m++) {
+    const x0 = X(MD[m] / 5), x1 = X(MD[m + 1] / 5);
+    if (m % 2) { ctx.fillStyle = 'rgba(255,255,255,0.022)'; ctx.fillRect(x0, plotY, x1 - x0, plotH); }
+    ctx.strokeStyle = GRID;
+    ctx.beginPath(); ctx.moveTo(x0, plotY); ctx.lineTo(x0, plotY + plotH); ctx.stroke();
+    ctx.fillStyle = TXT; ctx.textAlign = 'center';
+    ctx.fillText(ML[m], (x0 + x1) / 2, monY);
+  }
+
+  // filled risk curve
+  const Yr = v => plotY + plotH * (1 - Math.min(1, v));
+  ctx.beginPath();
+  ctx.moveTo(X(0), plotY + plotH);
+  for (let p = 0; p < 73; p++) ctx.lineTo(X(p), Yr(risk[p]));
+  ctx.lineTo(X(72), plotY + plotH);
+  ctx.closePath();
+  const grad = ctx.createLinearGradient(0, plotY, 0, plotY + plotH);
+  grad.addColorStop(0, 'rgba(192,81,56,0.50)');
+  grad.addColorStop(0.55, 'rgba(212,188,92,0.24)');
+  grad.addColorStop(1, 'rgba(127,168,204,0.06)');
+  ctx.fillStyle = grad; ctx.fill();
+  ctx.strokeStyle = 'rgba(217,138,106,0.85)'; ctx.lineWidth = 1.4;
+  ctx.beginPath();
+  for (let p = 0; p < 73; p++) {
+    const x = X(p), y = Yr(risk[p]);
+    p ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
+  }
+  ctx.stroke();
+  ctx.strokeStyle = AXIS;
+  ctx.strokeRect(padL + 0.5, plotY + 0.5, w - padL - padR - 1, plotH - 1);
+
+  // genesis ticks + decluttered labels.
+  // Labels are laid out left→right on two rows: a label goes on row 0 unless
+  // it would overlap the previous row-0 label, then row 1, else the tick is
+  // kept but the label dropped — no more MOC/REM/BIP overprinting into a pile.
+  const sorted = [...ticks].sort((a, b) => a.pentad - b.pentad);
+  const rowEnd = [-1e9, -1e9];
+  ctx.textAlign = 'center';
+  for (const t of sorted) {
+    const x = X(t.pentad);
+    // tick: triangle cap + hairline through the plot
+    ctx.fillStyle = 'rgba(253,238,221,0.85)';
+    ctx.beginPath();
+    ctx.moveTo(x, plotY + 1); ctx.lineTo(x - 3, plotY - 4); ctx.lineTo(x + 3, plotY - 4);
+    ctx.closePath(); ctx.fill();
+    ctx.strokeStyle = 'rgba(253,238,221,0.35)';
+    ctx.beginPath(); ctx.moveTo(x, plotY); ctx.lineTo(x, plotY + plotH); ctx.stroke();
+    // label with collision staggering
+    const name = t.name;
+    const tw = ctx.measureText(name).width;
+    let lx = Math.min(w - padR - tw / 2, Math.max(padL + tw / 2, x));
+    let row = -1;
+    if (lx - tw / 2 >= rowEnd[0] + 8) row = 0;
+    else if (lx - tw / 2 >= rowEnd[1] + 8) row = 1;
+    if (row >= 0) {
+      rowEnd[row] = lx + tw / 2;
+      ctx.strokeStyle = 'rgba(200,179,155,0.35)';
+      ctx.beginPath();
+      ctx.moveTo(x, plotY + plotH);
+      ctx.lineTo(x, rowY[row] - 8); ctx.lineTo(lx, rowY[row] - 8);
+      ctx.stroke();
+      ctx.fillStyle = '#c8b39b';
+      ctx.fillText(name, lx, rowY[row]);
+    }
+  }
+
+  // current pentad marker
+  const cx = X(current);
+  ctx.strokeStyle = 'rgba(255,255,255,0.9)'; ctx.lineWidth = 1.4;
+  ctx.beginPath(); ctx.moveTo(cx, plotY - 2); ctx.lineTo(cx, plotY + plotH + 2); ctx.stroke();
+  ctx.fillStyle = '#fff';
+  ctx.beginPath(); ctx.arc(cx, Yr(risk[Math.round(current)] || 0), 2.8, 0, 7); ctx.fill();
+}
+
+/**
+ * Annual formation-probability strip: 73-pentad calibrated P(formation)
+ * curve (solid, filled) with the observed 30-yr formation rate as dots for
+ * honesty, a month axis, and a marker at the current pentad.
+ * prob: Float32Array(73) 0..1; obs: Float32Array(73) 0..1 (per-pentad rate).
+ */
+export function drawProbStrip(canvas, prob, obs, current, { height = 78 } = {}) {
+  const { ctx, w, h } = setupCanvas(canvas, height);
+  const padL = 26, padR = 4;
+  const plotY = 5, plotH = h - 24;
+  const monY = h - 4;
+  const X = p => padL + (p / 72) * (w - padL - padR);
+  ctx.font = FONT;
+
+  const vmax = Math.max(0.25, ...prob, ...(obs || []));
+  const Yr = v => plotY + plotH * (1 - Math.min(1, v / vmax));
+
+  // month axis
+  const MD = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334, 365];
+  const ML = ['J', 'F', 'M', 'A', 'M', 'J', 'J', 'A', 'S', 'O', 'N', 'D'];
+  for (let m = 0; m < 12; m++) {
+    const x0 = X(MD[m] / 5), x1 = X(MD[m + 1] / 5);
+    if (m % 2) { ctx.fillStyle = 'rgba(255,255,255,0.022)'; ctx.fillRect(x0, plotY, x1 - x0, plotH); }
+    ctx.strokeStyle = GRID;
+    ctx.beginPath(); ctx.moveTo(x0, plotY); ctx.lineTo(x0, plotY + plotH); ctx.stroke();
+    ctx.fillStyle = TXT; ctx.textAlign = 'center';
+    ctx.fillText(ML[m], (x0 + x1) / 2, monY);
+  }
+  // probability gridlines + % labels
+  for (const gv of [0.1, 0.2]) {
+    if (gv > vmax) break;
+    ctx.strokeStyle = GRID;
+    ctx.beginPath(); ctx.moveTo(padL, Yr(gv)); ctx.lineTo(w - padR, Yr(gv)); ctx.stroke();
+    ctx.fillStyle = TXT; ctx.textAlign = 'right';
+    ctx.fillText(`${Math.round(gv * 100)}%`, padL - 3, Yr(gv) + 3);
+  }
+
+  // observed 30-yr rate — small dots (ground truth context)
+  if (obs) {
+    ctx.fillStyle = 'rgba(255,255,255,0.42)';
+    for (let p = 0; p < 73; p++) {
+      if (obs[p] <= 0) continue;
+      ctx.beginPath(); ctx.arc(X(p), Yr(obs[p]), 1.6, 0, 7); ctx.fill();
+    }
+  }
+
+  // calibrated probability — filled curve
+  ctx.beginPath();
+  ctx.moveTo(X(0), plotY + plotH);
+  for (let p = 0; p < 73; p++) ctx.lineTo(X(p), Yr(prob[p]));
+  ctx.lineTo(X(72), plotY + plotH);
+  ctx.closePath();
+  const grad = ctx.createLinearGradient(0, plotY, 0, plotY + plotH);
+  grad.addColorStop(0, 'rgba(192,81,56,0.50)');
+  grad.addColorStop(0.55, 'rgba(212,188,92,0.24)');
+  grad.addColorStop(1, 'rgba(127,168,204,0.06)');
+  ctx.fillStyle = grad; ctx.fill();
+  ctx.strokeStyle = 'rgba(217,138,106,0.9)'; ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  for (let p = 0; p < 73; p++) {
+    const x = X(p), y = Yr(prob[p]);
+    p ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
+  }
+  ctx.stroke();
+  ctx.strokeStyle = AXIS;
+  ctx.strokeRect(padL + 0.5, plotY + 0.5, w - padL - padR - 1, plotH - 1);
+
+  // current pentad marker
+  const cx = X(current);
+  ctx.strokeStyle = 'rgba(255,255,255,0.9)'; ctx.lineWidth = 1.4;
+  ctx.beginPath(); ctx.moveTo(cx, plotY - 2); ctx.lineTo(cx, plotY + plotH + 2); ctx.stroke();
+  ctx.fillStyle = '#fff';
+  ctx.beginPath(); ctx.arc(cx, Yr(prob[Math.round(current)] || 0), 2.8, 0, 7); ctx.fill();
+  ctx.textAlign = 'left'; ctx.fillStyle = TXT;
+}

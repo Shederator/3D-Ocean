@@ -9,19 +9,20 @@
 // ============================================================================
 import {
   VARIABLES, VAR_INDEX, TIME, MONTHS, MONTHS_FULL, MONTH_SPANS, SEASONS,
-  timeOfStep, endOfStep, seasonOfStep, tNorm,
+  timeOfStep, endOfStep, seasonOfStep, tNorm, stepPhase,
   fieldValue, fieldSampleJS, tempF, salF, ANOM_PALETTE
 } from './ocean-model.js';
 import { PALETTES, cmapCSS, drawColorbar } from './colormaps.js';
 import { Bathy, PLACES } from './bathy.js';
-import { Fleet, profileStats } from './instruments.js';
+import { Fleet, profileStats, positionAt, profileAtTime } from './instruments.js';
 import { drawProfile, drawTS, drawMisfit, drawSpark, drawTrackMap } from './charts.js';
 import { downloadCSV, downloadJSON, downloadCanvasPNG } from './export.js';
 
 const KIND_META = {
   argo:    { icon: 'fa-location-crosshairs', color: '#e0975f', name: 'Argo Float' },
   glider:  { icon: 'fa-paper-plane', color: '#d4bc5c', name: 'Underwater Glider' },
-  mooring: { icon: 'fa-anchor', color: '#a294c9', name: 'RAMA Mooring' }
+  mooring: { icon: 'fa-anchor', color: '#a294c9', name: 'RAMA Mooring' },
+  ctd:     { icon: 'fa-arrows-down-to-line', color: '#5fb8b0', name: 'CTD Cast (GO-SHIP)' }
 };
 
 const pad2 = n => String(n).padStart(2, '0');
@@ -55,6 +56,7 @@ export function buildUI(state, actions) {
       <div id="tb-identity-right">
         <button class="meta-chip" id="btn-sources" title="Data sources"><i class="fa-solid fa-database"></i><span class="mc-v">Sources</span></button>
         <button class="meta-chip hz-chip" id="btn-hazard" title="Hazard & prediction console (H)"><i class="fa-solid fa-triangle-exclamation"></i><span class="mc-v">Hazards</span><span class="hz-badge" id="hz-badge">3</span></button>
+        <button class="meta-chip adv-chip" id="btn-advisory" title="Advisories & alerts (B)"><i class="fa-solid fa-tower-broadcast"></i><span class="mc-v">Advisories</span><span class="hz-badge" id="adv-badge">0</span></button>
         <button class="meta-chip" id="btn-stats" title="Domain statistics"><i class="fa-solid fa-chart-simple"></i><span class="mc-v">Statistics</span></button>
         <button class="meta-chip" id="btn-help" title="About VARUNA"><i class="fa-solid fa-circle-question"></i></button>
         <button class="meta-chip" id="btn-tour" title="Guided tour (G)"><i class="fa-solid fa-route"></i><span class="mc-v">Tour</span></button>
@@ -110,14 +112,14 @@ export function buildUI(state, actions) {
       </section>
 
       <section class="sec">
-        <h2 class="sec-title">Analysis tools <span class="sec-note">click-to-query</span></h2>
+        <h2 class="sec-title">Analytics <span class="sec-note">select + click map</span></h2>
         <div class="mode-row" id="ana-row">
           <button class="mode-btn" data-ana="point" title="Interrogate a single water column"><i class="fa-solid fa-crosshairs"></i><span>Point</span></button>
           <button class="mode-btn" data-ana="transect" title="Draw a custom vertical section"><i class="fa-solid fa-draw-polygon"></i><span>Transect</span></button>
           <button class="mode-btn" data-ana="area" title="Region statistics over a box"><i class="fa-solid fa-vector-square"></i><span>Area</span></button>
         </div>
         <div id="ana-hint"></div>
-        <button class="mini-btn" id="ana-clear" style="width:100%;margin-top:8px"><i class="fa-solid fa-eraser"></i> Clear analysis overlays</button>
+        <button class="mini-btn" id="ana-clear" style="width:100%;margin-top:8px"><i class="fa-solid fa-eraser"></i> Clear results</button>
       </section>
 
       <section class="sec">
@@ -171,6 +173,7 @@ export function buildUI(state, actions) {
           <button class="tog on" data-layer="argo"><span class="tog-swatch" style="--sw:var(--argo)"></span><span class="tog-name">Argo floats</span><span class="tog-meta" id="cnt-argo"></span></button>
           <button class="tog on" data-layer="glider"><span class="tog-swatch" style="--sw:var(--glider)"></span><span class="tog-name">Gliders</span><span class="tog-meta" id="cnt-glider"></span></button>
           <button class="tog on" data-layer="mooring"><span class="tog-swatch" style="--sw:var(--mooring)"></span><span class="tog-name">RAMA moorings</span><span class="tog-meta" id="cnt-mooring"></span></button>
+          <button class="tog on" data-layer="ctd"><span class="tog-swatch" style="--sw:#5fb8b0"></span><span class="tog-name">CTD casts</span><span class="tog-meta" id="cnt-ctd"></span></button>
           <button class="tog on" data-layer="labels"><span class="tog-swatch" style="--sw:#7c8798"></span><span class="tog-name">Place labels</span><span class="tog-meta"></span></button>
         </div>
       </section>
@@ -270,7 +273,7 @@ export function buildUI(state, actions) {
 
   <aside id="analysis-panel" class="surface">
     <div class="pnl-head">
-      <h3 id="ana-title">Analysis</h3>
+      <h3 id="ana-title"><i class="fa-solid fa-chart-line"></i> Analytics</h3>
       <button class="icon-btn sm" id="ana-close"><i class="fa-solid fa-xmark"></i></button>
     </div>
     <div id="ana-body" class="pnl-scroll"></div>
@@ -282,6 +285,14 @@ export function buildUI(state, actions) {
       <button class="icon-btn sm" id="hz-close"><i class="fa-solid fa-xmark"></i></button>
     </div>
     <div id="hz-body" class="pnl-scroll"></div>
+  </aside>
+
+  <aside id="advisory-panel" class="surface">
+    <div class="pnl-head">
+      <h3><i class="fa-solid fa-tower-broadcast" style="color:var(--accent,#7fa8cc);margin-right:7px"></i>Advisories &amp; Alerts</h3>
+      <button class="icon-btn sm" id="adv-close"><i class="fa-solid fa-xmark"></i></button>
+    </div>
+    <div id="adv-body" class="pnl-scroll"></div>
   </aside>
 
   <aside id="stats-panel" class="surface">
@@ -415,6 +426,7 @@ export function buildUI(state, actions) {
   $('cnt-argo').textContent = Fleet.argo.length;
   $('cnt-glider').textContent = Fleet.gliders.length;
   $('cnt-mooring').textContent = Fleet.moorings.length;
+  $('cnt-ctd').textContent = Fleet.ctd.length;
 
   // ------------------------------------------------------- analysis tools
   $('ana-row').addEventListener('click', e => {
@@ -428,10 +440,26 @@ export function buildUI(state, actions) {
   $('btn-hazard').onclick = () => {
     const open = $('hazard-panel').classList.contains('open');
     if (open) { $('hazard-panel').classList.remove('open'); actions.setHazardMode(false); }
-    else actions.openHazards();
+    else {
+      $('advisory-panel').classList.remove('open'); $('btn-advisory').classList.remove('active');
+      actions.openHazards();
+    }
     $('btn-hazard').classList.toggle('active', !open);
   };
   $('hz-close').onclick = () => { $('hazard-panel').classList.remove('open'); $('btn-hazard').classList.remove('active'); actions.setHazardMode(false); };
+
+  // ------------------------------------------------------- advisories
+  $('btn-advisory').onclick = () => {
+    const open = $('advisory-panel').classList.contains('open');
+    if (open) $('advisory-panel').classList.remove('open');
+    else {
+      $('hazard-panel').classList.remove('open'); $('btn-hazard').classList.remove('active');
+      actions.setHazardMode(false);
+      actions.openAdvisories();
+    }
+    $('btn-advisory').classList.toggle('active', !open);
+  };
+  $('adv-close').onclick = () => { $('advisory-panel').classList.remove('open'); $('btn-advisory').classList.remove('active'); };
 
   // ------------------------------------------------------- iso / section
   $('iso-slider').oninput = e => {
@@ -515,6 +543,17 @@ export function buildUI(state, actions) {
     t.style.left = `${m.i0 / (TIME.steps - 1) * 100}%`;
     scrub.appendChild(t);
   }
+  // "today" marker — the boundary between analysis and climatological outlook
+  const nowTick = document.createElement('div');
+  nowTick.className = 'tl-now-tick';
+  nowTick.style.left = `${TIME.nowIndex / (TIME.steps - 1) * 100}%`;
+  nowTick.title = `Today (pentad ${TIME.nowIndex + 1}) — to the right is the climatological outlook`;
+  scrub.appendChild(nowTick);
+  // shaded outlook region beyond today
+  const outlookShade = document.createElement('div');
+  outlookShade.className = 'tl-outlook-shade';
+  outlookShade.style.left = `${TIME.nowIndex / (TIME.steps - 1) * 100}%`;
+  scrub.appendChild(outlookShade);
 
   // Transport --------------------------------------------------------------
   $('tl-play').onclick = () => actions.togglePlay();
@@ -610,7 +649,8 @@ export function buildUI(state, actions) {
   $('btn-share').onclick = () => {
     const p = new URLSearchParams({
       v: state.varId, m: state.mode, d: Math.round(state.depth), t: state.timeIdx,
-      p: state.palette, a: state.anomaly ? 1 : 0
+      p: state.palette, a: state.anomaly ? 1 : 0,
+      ...($('hazard-panel').classList.contains('open') ? { hz: 1 } : {})
     });
     const url = `${location.origin}${location.pathname}#${p}`;
     navigator.clipboard?.writeText(url).then(
@@ -679,6 +719,7 @@ export function buildUI(state, actions) {
       $('stats-panel').classList.remove('open'); $('btn-stats').classList.remove('active');
       $('analysis-panel').classList.remove('open');
       $('hazard-panel').classList.remove('open'); $('btn-hazard').classList.remove('active');
+      $('advisory-panel').classList.remove('open'); $('btn-advisory').classList.remove('active');
       actions.setAnalysisMode(null);
       $('modal-scrim').classList.remove('open');
       // Escape also disarms drag-to-pan, restoring left-drag to orbit. Guarded
@@ -704,6 +745,7 @@ export function buildUI(state, actions) {
     else if (e.key === 'n' || e.key === 'N') actions.toggleAnomaly();
     else if (e.key === 'g' || e.key === 'G') actions.startTour();
     else if (e.key === 'h' || e.key === 'H') $('btn-hazard').click();
+    else if (e.key === 'b' || e.key === 'B') $('btn-advisory').click();
     else if (e.key === 'p' || e.key === 'P') actions.setAnalysisMode('point');
     else if (e.key === 't' || e.key === 'T') actions.setAnalysisMode('transect');
     else if (e.key === 'r' || e.key === 'R') actions.setAnalysisMode('area');
@@ -797,12 +839,25 @@ export function refreshTimeUI(UI) {
     ? `${pad2(d0.getUTCDate())}<span class="td-dash">–</span>${pad2(d1.getUTCDate())} ${MONTHS[d1.getUTCMonth()]}`
     : `${fmtDate(d0)}<span class="td-dash">–</span>${fmtDate(d1)}`;
   const tl = UI.$('tl-date');
-  tl.innerHTML = `${range} <span class="td-year">${d0.getUTCFullYear()}</span>`;
-  tl.title = `${seasonOfStep(i)} · pentad ${i + 1}/${TIME.steps} · day ${dayOfYear(i)} of the climatological year`;
+  // Phase badge — pentads after today's REAL date are the seasonal outlook
+  // (climatology projection), never presented as observed/analysed data.
+  const phase = stepPhase(i);
+  const phaseTag = phase === 'outlook'
+    ? '<span class="td-phase outlook" title="Beyond today — climatological seasonal outlook, not observed data">OUTLOOK</span>'
+    : phase === 'now'
+      ? '<span class="td-phase now" title="The current pentad (today)">NOW</span>'
+      : '';
+  tl.innerHTML = `${range} <span class="td-year">${d0.getUTCFullYear()}</span>${phaseTag}`;
+  tl.title = `${seasonOfStep(i)} · pentad ${i + 1}/${TIME.steps} · day ${dayOfYear(i)} · ` +
+    (phase === 'outlook'
+      ? 'climatological outlook — this pentad is after today; fields are the WOA/GODAS/MODIS seasonal expectation'
+      : phase === 'now' ? 'current pentad — latest analysis'
+      : 'climatological analysis of the elapsed year');
 
   const f = i / (TIME.steps - 1);
   UI.$('tl-scrub-fill').style.width = `${f * 100}%`;
   UI.$('tl-scrub-head').style.left = `${f * 100}%`;
+  UI.$('tl-scrub').classList.toggle('in-outlook', phase === 'outlook');
 
   const month = d0.getUTCMonth();
   const season = SEASONS.find(s => month >= s.m0 && month <= s.m1);
@@ -834,23 +889,65 @@ export function renderInspector(UI, inst) {
   UI.$('insp-sub').textContent = `${km.name} · ${inst.kind === 'argo' ? 'WMO ' + inst.wmo : inst.id} · ${fmtLL(inst.lon, inst.lat)}`;
   UI.$('insp-badges').innerHTML = [
     `<span class="badge live">${inst.dataMode?.startsWith('R') ? 'Real-time' : 'Delayed-mode'}</span>`,
-    `<span class="badge">${inst.kind === 'argo' ? 'Cycle ' + inst.cycle : inst.kind === 'glider' ? 'Dive ' + inst.dive : 'Hourly telemetry'}</span>`,
+    `<span class="badge">${inst.kind === 'argo' ? 'Cycle ' + inst.cycle
+      : inst.kind === 'glider' ? 'Dive ' + inst.dive
+      : inst.kind === 'ctd' ? 'Station ' + (inst.station ?? inst.id)
+      : 'Hourly telemetry'}</span>`,
+    inst.kind === 'ctd' && inst.expocode ? `<span class="badge">${inst.expocode}</span>` : '',
     inst.hasBGC ? `<span class="badge warn">BGC sensors</span>` : '',
     `<span class="badge">QC ${inst.qc.split(' ')[0]}</span>`
   ].join('');
 
   const body = UI.$('insp-body');
   const tab = state.inspTab || 'profile';
-  const stats = profileStats(inst);
   const tn = tNorm(state.timeIdx);
 
-  if (tab === 'profile') {
-    const trackPts = inst.trajectory || inst.track || null;
+  // ---- playback context: where/when is this platform at the timeline date?
+  const pb = inst._playback || ((inst.kind === 'argo' || inst.kind === 'glider')
+    ? positionAt(inst, state.timeIdx) : null);
+  const pbLL = pb ? [pb.lon, pb.lat] : [inst.lon, inst.lat];
+  // RAMA moorings carry a REAL monthly T/S series — show the profile of the
+  // month under the playback cursor, honestly labelled with its true month.
+  const seriesHit = profileAtTime(inst, state.timeIdx);
+  const shownProfile = seriesHit ? seriesHit.profile : inst.profile;
+  const stats = profileStats(seriesHit ? { ...inst, profile: shownProfile } : inst);
+  UI.$('insp-sub').textContent =
+    `${km.name} · ${inst.kind === 'argo' ? 'WMO ' + inst.wmo : inst.id} · ${fmtLL(pbLL[0], pbLL[1])}`;
+
+  if (!inst.profile || !inst.profile.length) {   // new live float, not yet hydrated
     body.innerHTML = `
       <div class="insp-kv">
         <div class="kv"><div class="k">Observed</div><div class="v">${fmtDateY(inst.time)}</div></div>
-        <div class="kv"><div class="k">Profile depth</div><div class="v">0–${inst.maxDepth} <small>m</small> · ${inst.profile.length} lvls</div></div>
+        <div class="kv"><div class="k">Profile</div><div class="v">fetching…</div></div>
       </div>
+      <div class="note-box"><i class="fa-solid fa-satellite-dish"></i>New float from the live GDAC feed — pulling its latest full profile now…</div>`;
+    return;
+  }
+
+  if (tab === 'profile') {
+    const trackPts = inst.trajectory || inst.track || null;
+    // honest time labels: what instant of REAL data is on display right now
+    const obsLabel = seriesHit
+      ? `${seriesHit.label} <small>(${seriesHit.outlook ? 'outlook · monthly mean' : 'monthly mean'})</small>`
+      : pb && !pb.held ? `${fmtDateY(pb.time)} <small>(interp. fixes)</small>`
+      : pb && pb.held === 'future' ? `${fmtDateY(pb.time)} <small>(newest real fix — outlook)</small>`
+      : pb && pb.held !== 'static' ? `${fmtDateY(pb.time)} <small>(nearest real fix)</small>`
+      : fmtDateY(inst.time);
+    const pbNote = seriesHit
+      ? `<div class="note-box"><i class="fa-solid fa-clock-rotate-left"></i>${seriesHit.note}</div>`
+      : pb && pb.held === 'future'
+        ? `<div class="note-box"><i class="fa-solid fa-anchor"></i>The playback date is in the future (seasonal outlook) — platform positions cannot be known ahead of time, so the marker holds at its newest real GPS fix (${fmtDateY(pb.time)}). Nothing is predicted or invented.</div>`
+      : pb && (pb.held === 'pre' || pb.held === 'post')
+        ? `<div class="note-box"><i class="fa-solid fa-anchor"></i>Playback date is outside this platform's real observed window — marker holds at its ${pb.held === 'pre' ? 'first' : 'last'} real GPS fix (${fmtDateY(pb.time)}). Nothing is extrapolated.</div>`
+        : pb && !pb.held
+          ? `<div class="note-box good"><i class="fa-solid fa-route"></i>Position replayed from real GPS fixes${inst.kind === 'argo' ? ` (cycle ${pb.cycle ?? inst.cycle})` : ''} — drift under the timeline cursor is the platform's genuine movement.</div>`
+          : '';
+    body.innerHTML = `
+      <div class="insp-kv">
+        <div class="kv"><div class="k">Showing</div><div class="v">${obsLabel}</div></div>
+        <div class="kv"><div class="k">Profile depth</div><div class="v">0–${shownProfile[shownProfile.length - 1].d} <small>m</small> · ${shownProfile.length} lvls</div></div>
+      </div>
+      ${pbNote}
       <div class="stat-strip">
         <div class="stat-cell"><div class="sv">${stats.sst.toFixed(2)}<small>°C</small></div><div class="sk">SST</div></div>
         <div class="stat-cell"><div class="sv">${stats.mld}<small>m</small></div><div class="sk">MLD</div></div>
@@ -889,18 +986,19 @@ export function renderInspector(UI, inst) {
     requestAnimationFrame(() => {
       if (trackPts) {
         drawTrackMap(document.getElementById('ch-map'), {
-          track: trackPts, lon: inst.lon, lat: inst.lat,
+          track: trackPts, lon: pbLL[0], lat: pbLL[1],
           bathyAt: (lo, la) => Bathy.at(lo, la), color: km.color
         });
       }
+      const profDmax = shownProfile[shownProfile.length - 1].d;
       drawProfile(document.getElementById('ch-temp'),
-        [{ data: inst.profile.map(r => [r.T, r.d]), color: '#d98a6a', width: 2.2, dots: true }],
-        { xlabel: '°C', dmax: inst.maxDepth, annotations: [
+        [{ data: shownProfile.map(r => [r.T, r.d]), color: '#d98a6a', width: 2.2, dots: true }],
+        { xlabel: '°C', dmax: profDmax, annotations: [
           { depth: stats.mld, label: 'MLD', color: 'rgba(127,168,204,0.85)' },
           { depth: stats.tcd, label: 'thermocline', color: 'rgba(212,188,92,0.85)' }] });
       drawProfile(document.getElementById('ch-sal'),
-        [{ data: inst.profile.map(r => [r.S, r.d]), color: '#6fb894', width: 2.2, dots: true }],
-        { xlabel: 'PSU', dmax: inst.maxDepth });
+        [{ data: shownProfile.filter(r => r.S != null).map(r => [r.S, r.d]), color: '#6fb894', width: 2.2, dots: true }],
+        { xlabel: 'PSU', dmax: profDmax });
       if (inst.hasBGC) {
         const bgc = inst.profile.filter(r => r.chl !== undefined);
         const bgcMax = Math.min(1000, inst.maxDepth);
@@ -916,7 +1014,7 @@ export function renderInspector(UI, inst) {
       if (el('insp-exp-csv')) el('insp-exp-csv').onclick = () => {
         const hasBGC = inst.hasBGC;
         const header = ['depth_m', 'temp_degC', 'sal_psu', 'sigma_theta', ...(hasBGC ? ['chl_mgm3', 'oxy_umolkg'] : [])];
-        const rows = inst.profile.map(r => [r.d, r.T, r.S, r.sigma, ...(hasBGC ? [r.chl ?? '', r.oxy ?? ''] : [])]);
+        const rows = inst.profile.map(r => [r.d, r.T, r.S ?? '', r.sigma ?? '', ...(hasBGC ? [r.chl ?? '', r.oxy ?? ''] : [])]);
         downloadCSV(`varuna_${inst.kind}_${inst.id}_profile.csv`, header, rows, [
           `VARUNA platform profile export`, `platform: ${inst.name || inst.label} (${inst.kind})`,
           `id: ${inst.kind === 'argo' ? 'WMO ' + inst.wmo : inst.id}`,
@@ -938,17 +1036,20 @@ export function renderInspector(UI, inst) {
       };
     });
   } else if (tab === 'compare') {
-    const rowsT = inst.profile.map(r => ({ d: r.d, misfit: r.T - tempF(inst.lon, inst.lat, r.d, tn) }));
-    const rowsS = inst.profile.map(r => ({ d: r.d, misfit: r.S - salF(inst.lon, inst.lat, r.d, tn) }));
+    // co-locate the model column at the platform's PLAYBACK position and
+    // pentad; compare against the profile matching the playback month
+    const [cLon, cLat] = pbLL;
+    const rowsT = shownProfile.map(r => ({ d: r.d, misfit: r.T - tempF(cLon, cLat, r.d, tn) }));
+    const rowsS = shownProfile.filter(r => r.S != null).map(r => ({ d: r.d, misfit: r.S - salF(cLon, cLat, r.d, tn) }));
     const rmseT = Math.sqrt(rowsT.reduce((s, r) => s + r.misfit ** 2, 0) / rowsT.length);
-    const rmseS = Math.sqrt(rowsS.reduce((s, r) => s + r.misfit ** 2, 0) / rowsS.length);
+    const rmseS = rowsS.length ? Math.sqrt(rowsS.reduce((s, r) => s + r.misfit ** 2, 0) / rowsS.length) : NaN;
     const bias = rowsT.reduce((s, r) => s + r.misfit, 0) / rowsT.length;
     body.innerHTML = `
       <div class="note-box"><i class="fa-solid fa-code-compare"></i><b>Observation-minus-model (O−B)</b> diagnostics against the co-located GODAS-IO column for the current pentad — the innovation feedback a forecaster checks before trusting the field.</div>
       <div class="stat-strip">
         <div class="stat-cell"><div class="sv">${rmseT.toFixed(2)}<small>°C</small></div><div class="sk">T RMSE</div></div>
         <div class="stat-cell"><div class="sv">${bias >= 0 ? '+' : ''}${bias.toFixed(2)}<small>°C</small></div><div class="sk">T bias</div></div>
-        <div class="stat-cell"><div class="sv">${rmseS.toFixed(3)}</div><div class="sk">S RMSE</div></div>
+        <div class="stat-cell"><div class="sv">${isFinite(rmseS) ? rmseS.toFixed(3) : '—'}</div><div class="sk">S RMSE</div></div>
       </div>
       <div class="chart-block">
         <div class="chart-title">Temperature — obs vs model
@@ -967,47 +1068,53 @@ export function renderInspector(UI, inst) {
       <div class="note-box good"><i class="fa-solid fa-circle-check"></i>${rmseT < 0.35 ? 'Model column agrees closely with this profile — innovations within assimilation tolerance.' : 'Noticeable misfit in the thermocline — this profile would materially correct the analysis.'}</div>
     `;
     requestAnimationFrame(() => {
-      const modelT = inst.profile.map(r => [tempF(inst.lon, inst.lat, r.d, tn), r.d]);
-      const modelS = inst.profile.map(r => [salF(inst.lon, inst.lat, r.d, tn), r.d]);
+      const cmpDmax = shownProfile[shownProfile.length - 1].d;
+      const modelT = shownProfile.map(r => [tempF(cLon, cLat, r.d, tn), r.d]);
+      const obsS = shownProfile.filter(r => r.S != null);
+      const modelS = obsS.map(r => [salF(cLon, cLat, r.d, tn), r.d]);
       drawProfile(document.getElementById('ch-cmp-t'),
         [{ data: modelT, color: '#7fa8cc', width: 2, dash: [5, 4] },
-         { data: inst.profile.map(r => [r.T, r.d]), color: '#d98a6a', width: 2.2 }],
-        { xlabel: '°C', dmax: inst.maxDepth });
+         { data: shownProfile.map(r => [r.T, r.d]), color: '#d98a6a', width: 2.2 }],
+        { xlabel: '°C', dmax: cmpDmax });
       drawMisfit(document.getElementById('ch-mis-t'), rowsT, { unit: '°C', minScale: 0.3 });
       drawProfile(document.getElementById('ch-cmp-s'),
         [{ data: modelS, color: '#7fa8cc', width: 2, dash: [5, 4] },
-         { data: inst.profile.map(r => [r.S, r.d]), color: '#6fb894', width: 2.2 }],
-        { xlabel: 'PSU', dmax: inst.maxDepth });
+         { data: obsS.map(r => [r.S, r.d]), color: '#6fb894', width: 2.2 }],
+        { xlabel: 'PSU', dmax: cmpDmax });
     });
   } else if (tab === 'ts') {
+    const tsRows = inst.profile.filter(r => r.S != null && r.sigma != null);
     body.innerHTML = `
       <div class="note-box"><i class="fa-solid fa-diagram-project"></i><b>Θ–S diagram</b> with σθ isopycnals. Water-mass fingerprint of this profile — Arabian Sea High-Salinity Water appears as the salinity maximum near σθ ≈ 24–25.</div>
       <div class="chart-block"><canvas class="chart-canvas" id="ch-ts" style="height:260px"></canvas></div>
       <div class="insp-kv">
-        <div class="kv"><div class="k">σθ surface</div><div class="v">${inst.profile[0].sigma.toFixed(2)} <small>kg m⁻³</small></div></div>
-        <div class="kv"><div class="k">σθ at depth</div><div class="v">${inst.profile[inst.profile.length - 1].sigma.toFixed(2)} <small>kg m⁻³</small></div></div>
+        <div class="kv"><div class="k">σθ surface</div><div class="v">${tsRows.length ? tsRows[0].sigma.toFixed(2) : '—'} <small>kg m⁻³</small></div></div>
+        <div class="kv"><div class="k">σθ at depth</div><div class="v">${tsRows.length ? tsRows[tsRows.length - 1].sigma.toFixed(2) : '—'} <small>kg m⁻³</small></div></div>
       </div>`;
-    requestAnimationFrame(() => drawTS(document.getElementById('ch-ts'), inst.profile, { height: 260 }));
+    requestAnimationFrame(() => drawTS(document.getElementById('ch-ts'), tsRows, { height: 260 }));
   } else {
     const rows = inst.kind === 'argo' ? [
-      ['Platform type', 'APEX-11 profiling float'], ['WMO ID', inst.wmo], ['Programme', inst.program],
-      ['DAC', 'INCOIS, Hyderabad'], ['Cycle number', inst.cycle], ['Park depth', '1000 dbar'],
+      ['Platform type', 'Argo profiling float'], ['WMO ID', inst.wmo], ['Programme', inst.program],
+      ['GDAC source', 'Argo GDAC · Ifremer ERDDAP'], ['Cycle number', inst.cycle], ['Park depth', '1000 dbar'],
       ['Profile depth', inst.maxDepth + ' dbar'], ['Cycle period', '10 days'],
-      ['Sensors', inst.hasBGC ? 'CTD (SBE-41CP) + Chl-a fluor., O₂ optode' : 'CTD (SBE-41CP)'],
-      ['Battery', inst.battery + ' V'], ['Data mode', inst.dataMode], ['QC status', inst.qc],
+      ['Sensors', inst.hasBGC ? 'CTD + Chl-a fluor., O₂ optode (BGC synthetic profile)' : 'CTD'],
+      ['Data mode', inst.dataMode], ['QC status', inst.qc],
       ['Telemetry', 'Iridium SBD'], ['Format', 'Argo NetCDF v3.1 (CF-1.8)'],
-      ['GDAC sync', 'ftp.ifremer.fr · usgodae.org']
+      ['Fetched from', inst.source || 'erddap.ifremer.fr/erddap · ArgoFloats']
     ] : inst.kind === 'glider' ? [
-      ['Platform type', 'Seaglider SG-series'], ['Mission', inst.program], ['Pilot', inst.pilot],
-      ['Dive number', inst.dive], ['Max dive depth', inst.maxDepth + ' m'],
-      ['Horizontal speed', inst.speed + ' m s⁻¹'], ['Sensors', 'CTD, Chl-a fluorometer, O₂ optode'],
-      ['Battery', inst.battery + ' %'], ['Data mode', inst.dataMode], ['QC status', inst.qc],
-      ['Telemetry', 'Iridium RUDICS'], ['Format', 'EGO NetCDF (CF-1.8)']
+      ['Platform type', 'Slocum G2 glider (ru29)'], ['Mission', inst.name || inst.id],
+      ['Operator', 'Rutgers University · IOOS Glider DAC'],
+      ['Surfacings in track', inst.dive], ['Max profile depth', inst.maxDepth + ' m'],
+      ['Sensors', 'CTD (pumped)'], ['Data mode', inst.dataMode], ['QC status', inst.qc],
+      ['Telemetry', 'Iridium RUDICS'], ['Format', 'IOOS Glider DAC NetCDF (CF-1.8)'],
+      ['Fetched from', inst.source || 'gliders.ioos.us/erddap']
     ] : [
       ['Platform type', 'RAMA surface mooring (ATLAS/T-Flex)'], ['Array', inst.program],
-      ['Nominal position', fmtLL(inst.lon, inst.lat)], ['Subsurface sensors', 'T/C at 12 depths to 500 m'],
+      ['WMO ID', inst.id.replace('RAMA-', '')],
+      ['Nominal position', fmtLL(inst.lon, inst.lat)], ['Subsurface sensors', 'T/C at fixed depths to ' + inst.maxDepth + ' m'],
       ['Met sensors', 'Wind, AT, RH, SWR, rain'], ['Telemetry', 'GTS hourly'],
-      ['Data mode', inst.dataMode], ['QC status', inst.qc], ['Format', 'OceanSITES NetCDF']
+      ['Data mode', inst.dataMode], ['QC status', inst.qc], ['Format', 'OceanSITES NetCDF'],
+      ['Fetched from', inst.source || 'osmc.noaa.gov/erddap · OSMCV4_DUO_PROFILES']
     ];
     body.innerHTML = `
       <table class="meta-table">${rows.map(r => `<tr><td>${r[0]}</td><td>${r[1]}</td></tr>`).join('')}</table>
@@ -1040,7 +1147,7 @@ export function refreshStats(UI) {
     <div class="sg-cell"><div class="v cool">${sgn(mn)}</div><div class="k">min · ${mnLoc ? fmtLL(mnLoc[0], mnLoc[1]) : '—'}</div></div>
     <div class="sg-cell"><div class="v warm">${sgn(mx)}</div><div class="k">max · ${mxLoc ? fmtLL(mxLoc[0], mxLoc[1]) : '—'}</div></div>
     <div class="sg-cell"><div class="v">${n.toLocaleString()}<small> cells</small></div><div class="k">wet cells sampled</div></div>
-    <div class="sg-cell"><div class="v">${Fleet.all.length}<small> plat.</small></div><div class="k">${Fleet.argo.length} Argo · ${Fleet.gliders.length} glider · ${Fleet.moorings.length} RAMA</div></div>
+    <div class="sg-cell"><div class="v">${Fleet.all.length}<small> plat.</small></div><div class="k">${Fleet.argo.length} Argo · ${Fleet.gliders.length} glider · ${Fleet.moorings.length} RAMA · ${Fleet.ctd.length} CTD</div></div>
   `;
   UI.$('spark-label').textContent =
     `Domain-mean ${v.name.toLowerCase()} @ ${Math.round(state.depth)} m — full annual cycle`;
@@ -1076,41 +1183,46 @@ function openModal(title, icon, html) {
 }
 
 function showSources() {
+  const m = Fleet.meta || {};
+  const gen = m.generated ? new Date(m.generated).toUTCString().replace(' GMT', ' UTC') : '—';
+  const sync = m.liveSync ? ` · live sync ${new Date(m.liveSync.at).toUTCString().replace(' GMT', ' UTC')} (${m.liveSync.moved} moved, ${m.liveSync.added} new)` : '';
   openModal('Data source registry', 'fa-database', `
-    <h4>Live pipelines (mock-fed in this prototype)</h4>
-    <div class="src-item"><span class="si-ic accent"><i class="fa-solid fa-cube"></i></span>
-      <span><div class="si-name">INCOIS-GODAS Indian Ocean analysis</div><div class="si-desc">NetCDF-4 (CF-1.8) · 0.125° × 40 z-levels · pentad climatology · via OPeNDAP/THREDDS</div></span>
-      <span class="badge live">connected</span></div>
+    <h4>In-situ observations — real data, end to end</h4>
+    <p style="margin-bottom:8px">Every platform below is a genuine observation ingested from its authoritative archive. Snapshot built <b>${gen}</b>${sync}.</p>
     <div class="src-item"><span class="si-ic" style="--ic:#e0975f"><i class="fa-solid fa-location-crosshairs"></i></span>
-      <span><div class="si-name">Argo GDAC (INCOIS DAC mirror)</div><div class="si-desc">Argo NetCDF v3.1 profile files · real-time + delayed mode · ERDDAP tabledap</div></span>
-      <span class="badge live">connected</span></div>
+      <span><div class="si-name">Argo GDAC — complete active fleet (${Fleet.argo.length} floats)</div><div class="si-desc">Ifremer GDAC ERDDAP (<code>erddap.ifremer.fr</code>) · latest cycle per float, 30-day window · core + BGC synthetic profiles · live re-sync via <code>/api/live/observations</code></div></span>
+      <span class="badge live">live</span></div>
     <div class="src-item"><span class="si-ic" style="--ic:#d4bc5c"><i class="fa-solid fa-paper-plane"></i></span>
-      <span><div class="si-name">INCOIS glider operations</div><div class="si-desc">EGO NetCDF + ASCII engineering telemetry · Iridium RUDICS feed</div></span>
-      <span class="badge live">connected</span></div>
+      <span><div class="si-name">Underwater gliders (${Fleet.gliders.length} missions)</div><div class="si-desc">IOOS Glider DAC ERDDAP (<code>gliders.ioos.us</code>) · full mission tracks clipped to the basin · CTD + BGC sensor suites</div></span>
+      <span class="badge live">real</span></div>
     <div class="src-item"><span class="si-ic" style="--ic:#a294c9"><i class="fa-solid fa-anchor"></i></span>
-      <span><div class="si-name">RAMA / OMNI mooring array</div><div class="si-desc">OceanSITES NetCDF · GTS hourly · NOAA PMEL–INCOIS</div></span>
-      <span class="badge live">connected</span></div>
+      <span><div class="si-name">RAMA mooring array (${Fleet.moorings.length} sites)</div><div class="si-desc">NOAA PMEL RAMA via OSMC ERDDAP (<code>osmc.noaa.gov</code>) · GTS profile reports · 365-day window covers every reporting site</div></span>
+      <span class="badge live">real</span></div>
+    <div class="src-item"><span class="si-ic" style="--ic:#5fb8b0"><i class="fa-solid fa-arrows-down-to-line"></i></span>
+      <span><div class="si-name">CTD casts — GO-SHIP / CCHDO (${Fleet.ctd.length} stations)</div><div class="si-desc">CCHDO hydrography via OSMC ERDDAP · full-depth (to 6000 m) temperature, salinity &amp; oxygen · delayed-mode reference quality</div></span>
+      <span class="badge live">real</span></div>
+    <h4>Gridded fields</h4>
+    <div class="src-item"><span class="si-ic accent"><i class="fa-solid fa-cube"></i></span>
+      <span><div class="si-name">Ocean climatology — WOA23 · GODAS · MODIS-Aqua</div><div class="si-desc">Real gridded T/S/O₂/nutrients (NOAA WOA23), currents (NCEP GODAS), chlorophyll (NASA MODIS) · packed int16 atlases, pentad-interpolated · pentads beyond today are labelled <b>OUTLOOK</b> (climatological expectation, not observation)</div></span>
+      <span class="badge live">loaded (real)</span></div>
     <div class="src-item"><span class="si-ic" style="--ic:#6fb894"><i class="fa-solid fa-mountain"></i></span>
-      <span><div class="si-name">Bathymetry — ETOPO / GEBCO subset</div><div class="si-desc">Real elevation grid (this prototype ships an actual 0.125° ETOPO1-derived grid)</div></span>
-      <span class="badge live">loaded</span></div>
+      <span><div class="si-name">Bathymetry — ETOPO-derived 0.125° grid</div><div class="si-desc">Real elevation grid shipped in-app</div></span>
+      <span class="badge live">loaded (real)</span></div>
     <div class="src-item"><span class="si-ic" style="--ic:#d98a6a"><i class="fa-solid fa-hurricane"></i></span>
-      <span><div class="si-name">Cyclone best tracks — IBTrACS v04r01 (NOAA NCEI)</div><div class="si-desc">Real North-Indian-basin tracks shipped in-app (MOCHA, BIPARJOY, MICHAUNG, REMAL, TEJ, DANA, FENGAL) · CSV/NetCDF</div></span>
+      <span><div class="si-name">Cyclone best tracks — IBTrACS v04r01 (NOAA NCEI)</div><div class="si-desc">Real North-Indian-basin tracks (MOCHA, BIPARJOY, MICHAUNG, REMAL, TEJ, DANA, FENGAL)</div></span>
       <span class="badge live">loaded (real)</span></div>
-    <div class="src-item"><span class="si-ic" style="--ic:#7fa8cc"><i class="fa-solid fa-file-code"></i></span>
-      <span><div class="si-name">Real Argo sample — WMO 2902264 (Bay of Bengal)</div><div class="si-desc">Actual ERDDAP tabledap response shipped at <code>/static/data/samples/</code> — documents the exact ingestion schema</div></span>
-      <span class="badge live">loaded (real)</span></div>
-    <h4>REST API surface (live in this prototype)</h4>
-    <p style="margin-bottom:8px">The frontend can already speak to a lightweight REST layer whose contracts mirror ERDDAP/OPeNDAP responses — swap the mock handlers for xarray/PyNIO services without touching UI code:</p>
+    <h4>Instant-data architecture</h4>
+    <p style="margin-bottom:8px">Three tiers make live data feel instant: <b>T0</b> a pre-packed snapshot ships with the app (zero-latency boot) → <b>T1</b> the edge API answers from Cloudflare's cache → <b>T2</b> stale-while-revalidate refreshes upstream ERDDAP in the background, never blocking a request.</p>
     <table class="meta-table">
+      <tr><td><code>GET /api/live/observations</code></td><td>slim live Argo fleet index · edge-cached 15 min · SWR</td></tr>
+      <tr><td><code>GET /api/live/profile/:wmo</code></td><td>latest full profile of one float · lazy hydration on click</td></tr>
       <tr><td><code>GET /api/capabilities</code></td><td>datasets, variables, grid, time axis</td></tr>
-      <tr><td><code>GET /api/point</code></td><td>column extraction · lon, lat, var, t</td></tr>
-      <tr><td><code>GET /api/section</code></td><td>transect curtain · A→B trajectory subset</td></tr>
-      <tr><td><code>GET /api/area-stats</code></td><td>bbox reduction · mean/min/max/σ</td></tr>
-      <tr><td><code>GET /api/platforms</code></td><td>Argo/glider/mooring registry + profiles</td></tr>
-      <tr><td><code>GET /api/hazards/tracks</code></td><td>IBTrACS best tracks + forecast advisory</td></tr>
+      <tr><td><code>GET /api/point</code> · <code>/api/section</code> · <code>/api/area-stats</code></td><td>field extraction endpoints</td></tr>
+      <tr><td><code>GET /api/platforms</code></td><td>Argo/glider/mooring/CTD registry + profiles</td></tr>
+      <tr><td><code>GET /api/hazards/tracks</code></td><td>IBTrACS best tracks</td></tr>
     </table>
-    <h4>Extensible parser registry</h4>
-    <p>Each source is a plugin implementing <code>parse() → {geometry, levels, values, meta}</code>. Adding CTD casts, HF-radar surface currents, ADCP sections or ML-derived products requires only a new parser module — the 3D engine, colour scales and inspector bind automatically. Interfaces follow <code>OGC WMS/WCS</code> and <code>CF conventions</code> for interoperability with national portals.</p>
+    <h4>Provenance</h4>
+    <p>${m.provenance ? String(m.provenance).replace(/</g, '&lt;') : 'See observations.json provenance block — every record carries its source dataset id.'}</p>
   `);
 }
 
@@ -1130,8 +1242,8 @@ function showHelp() {
     <p><b>Always live</b> — nothing to arm. <span class="kbd">W</span><span class="kbd">A</span><span class="kbd">S</span><span class="kbd">D</span> moves across the basin, <span class="kbd">Q</span>/<span class="kbd">E</span> drop and lift the view, and holding <span class="kbd">Shift</span> sprints. Speed scales with zoom, so the same keys inch along up close and cover the whole basin from far out. Direction is relative to where you are looking, so <span class="kbd">W</span> is always “away from you” whatever the bearing.</p>
     <p><span class="kbd">WASD</span> move · <span class="kbd">Q</span>/<span class="kbd">E</span> height · <span class="kbd">Shift</span> sprint · <span class="kbd">Shift</span>+<span class="kbd">←</span><span class="kbd">→</span><span class="kbd">↑</span><span class="kbd">↓</span> nudge · <span class="kbd">V</span> drag-to-pan · the compass resets the view</p>
     <h4>Technology</h4>
-    <p>Three.js WebGL2 volumetrics &amp; GPU field shaders · real ETOPO bathymetry grid · marching-cubes isosurfaces · CPU particle advection for currents · zero client-side install. Swapping in real NetCDF/OPeNDAP endpoints changes no UI code.</p>
-    <h4>Prototype notice</h4>
-    <p>All ocean fields and observations are physically-structured simulations for demonstration. Bathymetry and coastline are real (ETOPO1-derived).</p>
+    <p>Three.js WebGL2 volumetrics &amp; GPU field shaders · real ETOPO bathymetry grid · marching-cubes isosurfaces · CPU particle advection for currents · zero client-side install.</p>
+    <h4>Data provenance — all real</h4>
+    <p><b>T / S / O₂</b>: World Ocean Atlas 2023 monthly climatology (NOAA NCEI). <b>Currents</b>: NCEP GODAS reanalysis 2019–2024 monthly climatology. <b>Chlorophyll</b>: MODIS-Aqua satellite monthly climatology, projected in depth with Uitz et al. (2006). <b>Observations</b>: live Argo GDAC profiles (Ifremer ERDDAP), a real IOOS glider mission, and real RAMA moorings via the GTS (OSMC ERDDAP). <b>Cyclones</b>: real IBTrACS v04r01 best tracks. <b>Bathymetry</b>: real ETOPO grid.</p>
   `);
 }

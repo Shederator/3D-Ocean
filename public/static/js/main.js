@@ -3,10 +3,10 @@
 // ============================================================================
 import * as THREE from 'three';
 import {
-  VARIABLES, VAR_INDEX, TIME, tNorm, fieldSampleJS, toGeo, ANOM_PALETTE, DOMAIN
+  VARIABLES, VAR_INDEX, TIME, tNorm, fieldSampleJS, toGeo, ANOM_PALETTE, DOMAIN, loadRealData
 } from './ocean-model.js';
 import { Bathy } from './bathy.js';
-import { buildFleet, Fleet } from './instruments.js';
+import { buildFleet, refreshFleet, refreshFixes, Fleet } from './instruments.js';
 import { Scene } from './scene.js';
 import { Fields } from './fields.js';
 import { Particles } from './particles.js';
@@ -19,6 +19,7 @@ import {
 import { createTour } from './tour.js';
 import { Analysis } from './analysis.js';
 import { Hazard } from './hazard.js';
+import { Advisory } from './advisory.js';
 
 const bootStatus = (msg, pct) => {
   document.getElementById('boot-status').textContent = msg;
@@ -121,15 +122,35 @@ const actions = {
     requestAnimationFrame(step);
   },
   setTimeIndex(i) {
+    const wasOutlook = state.timeIdx > TIME.nowIndex;
     state.timeIdx = Math.max(0, Math.min(TIME.steps - 1, i));
     const tn = tNorm(state.timeIdx);
     Fields.setTime(tn);
     Particles.setTime(tn);
+    Markers.setTime(state.timeIdx);   // platforms move along their REAL fixes
+    // Honest-semantics notice the first time playback crosses into the future
+    const isOutlookNow = state.timeIdx > TIME.nowIndex;
+    if (isOutlookNow && !wasOutlook && !state._outlookToastShown) {
+      state._outlookToastShown = true;
+      toast('Seasonal OUTLOOK — fields show the real WOA/GODAS/MODIS monthly climatology for these dates; platforms hold at their newest real fix (future positions are unknowable)', 'fa-cloud-sun');
+    }
     if (state.mode === 'iso') state.isoDirty = true;
     refreshTimeUI(UI);
     refreshStats(UI);
-    if (state.selected && state.inspTab === 'compare') renderInspector(UI, state.selected);
-    if (!state.playing) { Analysis.refresh(); Hazard.onTimeChange(); }
+    if (state.selected) {
+      // keep the inspector honest during playback (throttled while playing)
+      const now = performance.now();
+      if (!state.playing || now - (state._inspAt || 0) > 400) {
+        state._inspAt = now;
+        renderInspector(UI, state.selected);
+      }
+    }
+    if (!state.playing) Analysis.refresh();
+    // Hazard predictions re-sync on EVERY time change (playback included) —
+    // the 3D forecast rebuild is per-pentad guarded and the panel re-render is
+    // throttled inside onTimeChange, so playing the year stays smooth.
+    Hazard.onTimeChange();
+    Advisory.onTimeChange();
   },
   /** Step by n pentads, wrapping around the year */
   stepTime(n) {
@@ -252,6 +273,7 @@ const actions = {
     Hazard.renderPanel();
   },
   setHazardMode(on) { Hazard.setEnabled(on); },
+  openAdvisories() { Advisory.renderPanel(); },
   selectInstrument(inst, fly = false) {
     state.selected = inst;
     Markers.select(inst);
@@ -263,11 +285,19 @@ const actions = {
       insp.classList.add('open');
       if (fly) Scene.flyTo(inst.lon, inst.lat, 16);
       toast(`${inst.name || inst.label} selected`, 'fa-location-crosshairs');
+      hydrateProfile(inst);   // lazy live-profile fetch for Argo floats (non-blocking)
     } else {
       insp.classList.remove('open');
     }
   },
   reinspect() { if (state.selected) renderInspector(UI, state.selected); },
+  refreshCounts() {
+    if (!UI) return;
+    UI.$('cnt-argo').textContent = Fleet.argo.length;
+    UI.$('cnt-glider').textContent = Fleet.gliders.length;
+    UI.$('cnt-mooring').textContent = Fleet.moorings.length;
+    UI.$('cnt-ctd').textContent = Fleet.ctd.length;
+  },
   flyTo(lon, lat, dist) { Scene.flyTo(lon, lat, dist); },
   resetView() { Scene.flyTo(74, 2, 105, 1500); },
 
@@ -307,6 +337,127 @@ const actions = {
   startTour() { tour.start(); }
 };
 
+// ------------------------------------------------------- live data sync
+// The app boots instantly from the shipped GDAC snapshot, then transparently
+// reconciles the fleet against the live ERDDAP feed (edge-cached by the API).
+async function liveSync() {
+  try {
+    const updated = await refreshFleet();
+    if (!updated) { hydrateMissing(); return; }   // snapshot current — still backfill any gaps
+    Markers.rebuild();
+    if (state.selected) {
+      // re-bind selection to the refreshed instrument object (same id)
+      const again = Fleet.all.find(i => i.id === state.selected.id) || null;
+      state.selected = again;
+      if (again) { Markers.select(again); renderInspector(UI, again); }
+      else document.getElementById('inspector').classList.remove('open');
+    }
+    actions.refreshCounts();
+    refreshStats(UI);
+    toast(`Fleet synced with live GDAC feed — ${Fleet.argo.length} Argo · ${Fleet.gliders.length} gliders · ${Fleet.moorings.length} RAMA · ${Fleet.ctd.length} CTD`, 'fa-satellite-dish');
+    // floats that arrived via the slim live index have no profile / movement
+    // history yet — hydrate them in the background so NO float ever sits in
+    // the scene without full data (the user should never see a bare marker)
+    hydrateMissing();
+  } catch (e) {
+    console.warn('live sync skipped:', e.message);
+  }
+}
+
+// Background hydration queue: any Argo float missing a profile or drift
+// trajectory gets its full record pulled from the edge-cached live API,
+// a few at a time, without ever blocking the UI thread.
+let _hydratingAll = false;
+async function hydrateMissing() {
+  if (_hydratingAll) return;
+  _hydratingAll = true;
+  try {
+    const pending = Fleet.argo.filter(f =>
+      !f.noLiveProfile &&
+      (f.needsHydration || !f.profile?.length || !f.trajectory || f.trajectory.length < 2));
+    if (!pending.length) return;
+    const CONCURRENCY = 4;
+    let done = 0;
+    const worker = async () => {
+      while (pending.length) {
+        const inst = pending.shift();
+        await hydrateProfile(inst);
+        done++;
+      }
+    };
+    await Promise.all(Array.from({ length: CONCURRENCY }, worker));
+    // floats that STILL lack a usable profile after hydration (upstream data
+    // too thin — the same reason the snapshot pipeline skipped them) are
+    // removed: a marker with no data behind it must never sit in the scene
+    const before = Fleet.argo.length;
+    const drop = new Set(Fleet.argo.filter(f => !f.profile?.length).map(f => f.id));
+    if (drop.size) {
+      Fleet.argo = Fleet.argo.filter(f => !drop.has(f.id));
+      Fleet.all = [...Fleet.argo, ...Fleet.gliders, ...Fleet.moorings, ...Fleet.ctd];
+      if (state.selected && drop.has(state.selected.id)) {
+        state.selected = null;
+        document.getElementById('inspector').classList.remove('open');
+      }
+      console.info(`fleet: dropped ${drop.size}/${before} live floats with no usable upstream profile`);
+    }
+    if (done || drop.size) {
+      Markers.rebuild();
+      if (state.selected) {
+        const again = Fleet.all.find(i => i.id === state.selected.id) || null;
+        if (again) { state.selected = again; Markers.select(again); }
+      }
+      actions.refreshCounts();
+    }
+  } finally {
+    _hydratingAll = false;
+  }
+}
+
+// Lazy hydration: when the user opens an Argo float, quietly ask the live API
+// for a newer cycle than the one in the snapshot; if found, swap it in.
+// Also backfills the drift trajectory — a float must NEVER sit in the scene
+// without movement history when the live GDAC has fixes for it.
+const _hydrated = new Set();
+async function hydrateProfile(inst) {
+  if (inst.kind !== 'argo' || !inst.wmo) return;
+  const thinTraj = !inst.trajectory || inst.trajectory.length < 2;
+  if (_hydrated.has(inst.wmo) && !inst.needsHydration && !thinTraj) return;
+  _hydrated.add(inst.wmo);
+  try {
+    const r = await fetch(`/api/live/profile/${inst.wmo}`);
+    if (!r.ok) return;
+    const p = await r.json();
+    if (p && p.available === false) { inst.noLiveProfile = true; return; }
+    if (!p || !p.profile || p.profile.length < 6) return;
+    let changed = false;
+    // 1) drift trajectory backfill — independent of profile freshness
+    if (Array.isArray(p.trajectory) && p.trajectory.length > (inst.trajectory?.length || 0)) {
+      inst.trajectory = p.trajectory.map(q => ({ lon: q.lon, lat: q.lat, cycle: q.cycle, time: q.time }));
+      refreshFixes(inst);                      // playback interpolation stays real
+      Markers.applyTimeTo(inst, state.timeIdx);
+      changed = true;
+    }
+    // 2) profile swap only when the live cycle is genuinely newer
+    const newer = inst.needsHydration || !inst.profile?.length ||
+      p.cycle > (inst.cycle || 0) || new Date(p.time) > inst.time;
+    inst.needsHydration = false;
+    if (newer) {
+      inst.cycle = p.cycle;
+      inst.time = new Date(p.time);
+      inst.profile = p.profile;
+      inst.maxDepth = p.profile[p.profile.length - 1].d;
+      if (p.lat !== undefined && p.lon !== undefined) { inst.lat = p.lat; inst.lon = p.lon; }
+      inst.dataMode = p.dataMode || inst.dataMode;
+      changed = true;
+    }
+    if (changed && state.selected === inst) {
+      Markers.select(inst);        // redraw drop-line + refreshed drift track in 3D
+      renderInspector(UI, inst);
+      if (newer) toast(`WMO ${inst.wmo} — newer cycle ${p.cycle} pulled from the live GDAC`, 'fa-rotate');
+    }
+  } catch { /* offline / feed down — snapshot remains authoritative */ }
+}
+
 /** Restore a shared view from the URL hash (#v=temp&m=slice&d=120&t=31&…) */
 function restoreFromHash() {
   if (!location.hash || location.hash.length < 3) return false;
@@ -318,6 +469,10 @@ function restoreFromHash() {
     if (p.has('m')) actions.setMode(p.get('m'));
     if (p.has('d')) actions.setDepth(+p.get('d'));
     if (p.has('t')) actions.setTimeIndex(+p.get('t'));
+    if (p.get('hz') === '1') {           // restore an open hazard console
+      actions.openHazards();
+      document.getElementById('btn-hazard')?.classList.add('active');
+    }
     return true;
   } catch { return false; }
 }
@@ -325,11 +480,19 @@ function restoreFromHash() {
 // ------------------------------------------------------------------ boot
 async function boot() {
   try {
-    bootStatus('Loading real bathymetry (ETOPO grid)…', 12);
-    await Bathy.load();
-
-    bootStatus('Deploying observation fleet…', 30);
-    buildFleet();
+    // All three real datasets stream IN PARALLEL — bathymetry, the packed
+    // climatology atlases (int8+gzip, ~5 MB total) and the observation fleet.
+    bootStatus('Streaming real data — ETOPO · WOA23 · GODAS · MODIS · Argo GDAC · RAMA…', 10);
+    let loaded = 0;
+    const tick = (label) => {
+      loaded++;
+      bootStatus(label, 10 + loaded * 10);
+    };
+    await Promise.all([
+      Bathy.load().then(() => tick('Real bathymetry ready (ETOPO)')),
+      loadRealData().then(() => tick('Real climatology atlases ready (WOA23 · GODAS · MODIS)')),
+      buildFleet().then(() => tick('Real observation fleet ready (Argo · gliders · RAMA · CTD)'))
+    ]);
 
     bootStatus('Building 3D scene — terrain & water…', 45);
     const canvas = document.getElementById('gl');
@@ -345,12 +508,13 @@ async function boot() {
     Particles.init();
     Particles.setTime(tNorm(state.timeIdx));
 
-    bootStatus('Placing Argo floats, gliders, moorings…', 84);
+    bootStatus('Placing Argo floats, gliders, moorings, CTD casts…', 84);
     Markers.init();
 
     bootStatus('Loading real IBTrACS cyclone archive…', 88);
     Analysis.init(state, actions);
     await Hazard.init(state, actions);
+    Advisory.init(state, actions);
 
     bootStatus('Wiring the bridge console…', 92);
     UI = buildUI(state, actions);
@@ -370,7 +534,7 @@ async function boot() {
     // Debug/QA handle — lets the headless visual-regression harnesses in
     // tools/dock_qa.mjs and tools/visual_qa.mjs drive the timeline, camera,
     // labels and hazard layer without synthesising input events.
-    window.VARUNA = { state, actions, UI, Scene, Hazard, Fields };
+    window.VARUNA = { state, actions, UI, Scene, Hazard, Advisory, Fields };
     window.__scene = Scene;
     window.__hazard = Hazard;
 
@@ -380,6 +544,10 @@ async function boot() {
       document.getElementById('app').removeAttribute('aria-hidden');
       toast('Press play to run the annual monsoon cycle · G for the guided tour', 'fa-water');
     }, 450);
+
+    // background live sync — never blocks first paint; refresh every 15 min
+    setTimeout(liveSync, 2500);
+    setInterval(liveSync, 15 * 60 * 1000);
 
     Scene.renderer.compile(Scene.scene, Scene.camera);
     animate();
@@ -459,19 +627,26 @@ let compassRose = null;
 function animate() {
   if (!compassRose) compassRose = document.getElementById('compass-rose');
   requestAnimationFrame(animate);
-  const dt = Math.min(Scene.clock.getDelta(), 0.05);
+  const dtRaw = Scene.clock.getDelta();
+  const dt = Math.min(dtRaw, 0.05);          // physics/visual updates stay stable
   const elapsed = Scene.clock.elapsedTime;
 
-  // annual playback — ~3.2 pentads/s at 1× (≈ 23 s for the full year)
+  // annual playback — ~3.2 pentads/s at 1× (≈ 23 s for the full year).
+  // Uses the RAW wall-clock delta so playback speed is honest even when the
+  // render loop is slow (heavy scene / weak GPU): time never lags the clock.
+  // Multiple pentads can be consumed per frame; the visible field always
+  // lands on the final pentad of the batch (single GPU uniform update).
   if (state.playing) {
-    state.playAcc += dt * state.playSpeed * 3.2;
-    if (state.playAcc >= 1) {
-      state.playAcc -= 1;
-      const next = state.timeIdx + 1;
+    state.playAcc += Math.min(dtRaw, 1.0) * state.playSpeed * 3.2;
+    let steps = Math.floor(state.playAcc);
+    if (steps > 0) {
+      state.playAcc -= steps;
+      let next = state.timeIdx + steps;
       if (next > TIME.steps - 1) {
-        if (state.loop) actions.setTimeIndex(0);
-        else { state.playing = false; refreshTimeUI(UI); }
-      } else actions.setTimeIndex(next);
+        if (state.loop) next = next % TIME.steps;
+        else { next = TIME.steps - 1; state.playing = false; refreshTimeUI(UI); }
+      }
+      actions.setTimeIndex(next);
     }
   }
 

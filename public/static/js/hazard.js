@@ -1,30 +1,49 @@
 // ============================================================================
-// VARUNA — Hazard & Prediction module (Disaster-Management theme)
+// VARUNA — Hazard console (prognostic, real-data, backtested)
 //
-//   · Cyclone tracks   : REAL IBTrACS v04r01 best tracks (MOCHA, BIPARJOY,
-//                        MICHAUNG, REMAL, …) rendered in the 3D scene with
-//                        IMD intensity colouring + a live forecast demo storm
-//                        with a cone of uncertainty
-//   · Genesis potential: TCHP (ρcp∫(T−26)dz), D26, SST-threshold map — the
-//                        upper-ocean thermal energy a cyclone feeds on
-//   · Marine heatwave  : SST-anomaly screening against the climatology
-//   · Advisories       : auto-generated hazard bulletins (cyclone, MHW,
-//                        upwelling/fishery, OMZ shoaling) for the current pentad
+// Everything on this tab is GENERATED at the selected playback timestamp from
+// the real ocean state (WOA23 / GODAS / MODIS fields) — nothing is replayed
+// from past seasons. At a 2026 pentad you see the systems the engine itself
+// predicts for that moment:
 //
-// Track data is real; the "forecast" is a physically-plausible demo that will
-// be replaced by IMD/JTWC forecast feeds (same GeoJSON-ish schema).
+//   · Predicted systems — wherever the CALIBRATED formation probability
+//     (OGP → P, fitted on 30 years of real IBTrACS genesis events) is
+//     meaningful, the engine seeds a system at the genesis-potential maximum
+//     and integrates its own +120 h track & intensity (VARUNA-CLIPER track,
+//     ocean-coupled SHIPS-lite intensity, DeMaria–Kaplan MPI cap), with storm
+//     surge on the real shelf bathymetry at any predicted landfall.
+//   · Risk dashboard — formation probability, marine heatwave, coral
+//     bleaching (NOAA HotSpot), HAB/upwelling, OMZ hypoxia, monsoon seas —
+//     recomputed from the real atlases every time the timeline moves.
+//   · Verification — the same engine is backtested: track/intensity replayed
+//     from every 12-hourly analysis of 47 real storms (2019–24) and scored vs
+//     the verified best tracks; genesis probability scored leave-one-year-out
+//     over 30 years (Brier skill, reliability, event capture). The 3D cone is
+//     sized from the model's own backtested errors.
+//
+// Data: IBTrACS v04r01 (NOAA NCEI), WOA23, NCEP GODAS, MODIS-Aqua — all real.
 // ============================================================================
 import * as THREE from 'three';
-import { TIME, tNorm, timeOfStep, sstF, fieldAnomaly, toWorld } from './ocean-model.js';
+import { TIME, tNorm, timeOfStep, stepPhase, toWorld } from './ocean-model.js';
 import { Bathy } from './bathy.js';
 import { Scene } from './scene.js';
-import { tchpAt, d26At, haversineKm } from './analysis.js';
-import { drawStormIntensity } from './charts.js';
+import { tchpAt } from './analysis.js';
+import { drawForecastIntensity, drawProbStrip } from './charts.js';
 import { downloadJSON } from './export.js';
 import { toast } from './ui.js';
 import { makeCyclone } from './cyclone.js';
+import {
+  initPredict, prognosticSystemsAt, runBacktest, genesisBacktest, backtestConeRadii,
+  ogpAt, basinOutlook, annualRiskStrip, envIndices
+} from './predict.js';
 
 const fmtLL = (lon, lat) => `${Math.abs(lat).toFixed(1)}°${lat >= 0 ? 'N' : 'S'} ${Math.abs(lon).toFixed(1)}°E`;
+const pad2 = n => String(n).padStart(2, '0');
+const MON = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+const fmtPentad = i => {
+  const d = timeOfStep(i);
+  return `${pad2(d.getUTCDate())} ${MON[d.getUTCMonth()]} ${TIME.year}`;
+};
 
 // IMD tropical-cyclone classification by max sustained wind (kt)
 export const IMD_CATS = [
@@ -42,38 +61,33 @@ export function imdCat(windKt) {
   return c;
 }
 
-// ---------------------------------------------------------------------------
-// Demo forecast storm — plausible BoB pre-monsoon system with forecast cone.
-// Schema matches an IMD/JTWC forecast advisory so a real feed drops in.
-// ---------------------------------------------------------------------------
-function buildForecastStorm() {
-  const t0 = timeOfStep(TIME.nowIndex);
-  const mk = (h, lat, lon, wind, pres) => ({
-    time: new Date(t0.getTime() + h * 3600e3).toISOString(),
-    tau_h: h, lat, lon, wind_kt: wind, pres_mb: pres,
-    cat: imdCat(wind).abbr, forecast: h > 0
+/** Remove a THREE group AND unregister any sprites it holds from the scene's
+ *  adaptive-label pass. */
+function disposeGroup(g) {
+  if (!g) return;
+  const sprites = new Set();
+  g.traverse(o => { if (o.isSprite) sprites.add(o); });
+  if (Scene._adaptive && sprites.size)
+    Scene._adaptive = Scene._adaptive.filter(s => !sprites.has(s));
+  g.traverse(o => {
+    if (o.geometry) o.geometry.dispose();
+    if (o.material) {
+      if (o.material.map) o.material.map.dispose();
+      o.material.dispose();
+    }
   });
-  return {
-    sid: 'DEMO-BOB-01', name: 'ARNAV (forecast demo)', season: String(t0.getUTCFullYear()),
-    basin: 'NI', subbasin: 'BB', demo: true,
-    advisory: 'IMD-style forecast demonstration — replace with live RSMC New Delhi feed',
-    track: [
-      mk(-36, 8.6, 91.8, 25, 1002), mk(-24, 9.4, 91.0, 30, 1000), mk(-12, 10.3, 90.2, 38, 996),
-      mk(0, 11.3, 89.3, 50, 990),   // analysis position
-      mk(12, 12.4, 88.3, 62, 982), mk(24, 13.6, 87.2, 75, 972), mk(36, 14.9, 86.2, 88, 963),
-      mk(48, 16.2, 85.3, 95, 958), mk(60, 17.4, 84.6, 82, 968), mk(72, 18.5, 84.1, 55, 986)
-    ],
-    coneRadiiKm: { 0: 0, 12: 45, 24: 75, 36: 105, 48: 140, 60: 180, 72: 220 }
-  };
+  g.parent?.remove(g);
 }
 
 export const Hazard = {
   state: null, actions: null,
-  group: null, coneGroup: null, tchpMesh: null,
-  storms: [], forecast: null,
-  visible: { tracks: false, cone: true, tchp: false },
-  selectedStorm: null,
-  _spin: [],
+  group: null, liveGroup: null, coneGroup: null,
+  tchpMesh: null, ogpMesh: null,
+  storms: [],                 // historical reference tracks (off by default)
+  systems: [],                // engine-predicted systems at current pentad
+  visible: { tracks: false, cone: true, tchp: false, ogp: false },
+  _spinStatic: [], _spinLive: [],
+  _livePentad: -1, _sysPentad: -1, _panelAt: 0, _badgePentad: -1,
 
   async init(state, actions) {
     this.state = state;
@@ -81,18 +95,23 @@ export const Hazard = {
     this.group = new THREE.Group();
     this.group.visible = false;
     Scene.scene.add(this.group);
-    this.forecast = buildForecastStorm();
     try {
-      const res = await fetch('/static/data/samples/ibtracs_ni_real_tracks.json');
-      const j = await res.json();
-      this.storms = j.storms.filter(s => s.track.length > 6);
-    } catch { this.storms = []; }
+      const [tr, gn] = await Promise.all([
+        fetch('/static/data/samples/ibtracs_ni_real_tracks.json').then(r => r.json()),
+        fetch('/static/data/samples/ibtracs_ni_genesis_1995_2024.json').then(r => r.json())
+      ]);
+      this.storms = initPredict(tr.storms.filter(s => s.track.length > 6), gn);
+    } catch { this.storms = initPredict([], null); }
     this.buildTracks();
-    this.buildForecastVis();
     this.buildTCHP();
+    this.buildOGP();
+    this.rebuildLive();
+    this.updateBadge();
   },
 
-  // ------------------------------------------------------- historical tracks
+  // ---------------------------------------------- historical reference layer
+  // Real 2019–24 best tracks. Purely a reference overlay (off by default):
+  // the same storms train the steering climatology and the backtest.
   buildTracks() {
     for (const s of this.storms) {
       const g = new THREE.Group();
@@ -108,41 +127,19 @@ export const Hazard = {
       const geo = new THREE.BufferGeometry().setFromPoints(pts);
       geo.setAttribute('color', new THREE.Float32BufferAttribute(cols, 3));
       const line = new THREE.Line(geo, new THREE.LineBasicMaterial({
-        vertexColors: true, transparent: true, opacity: 0.85 }));
-      const dots = new THREE.Points(geo, new THREE.PointsMaterial({
-        vertexColors: true, size: 0.30, transparent: true, opacity: 0.9 }));
-      g.add(line, dots);
-      // name label at peak intensity point
+        vertexColors: true, transparent: true, opacity: 0.55 }));
+      g.add(line);
+      // label only the notable systems (peak ≥ 64 kt) to keep the layer readable
       let peak = s.track[0], best = 0;
       for (const p of s.track) if ((p.wind_kt || 0) > best) { best = p.wind_kt || 0; peak = p; }
-      if (peak.lon > 40 && peak.lon < 110) {
+      if (best >= 64 && peak.lon > 40 && peak.lon < 110 && s.name !== 'Unnamed') {
         const c = imdCat(best);
         const [px, pz] = toWorld(peak.lon, peak.lat);
-        // compact 3D storm at the lifetime-peak position, so a historical track
-        // reads as a storm rather than a coloured polyline
-        const cyc = makeCyclone({
-          windKt: best, lat: peak.lat, color: c.color, detail: 'compact', scale: 0.5 });
-        cyc.position.set(px, 0.5, pz);
-        g.add(cyc);
-        this._spin.push(cyc);
-        // Two-line callout: NAME (year) over category · peak wind.
-        // Collision priority scales with the storm's peak intensity, so when the
-        // Bay of Bengal is crowded the screen keeps MOCHA/BIPARJOY and drops the
-        // weaker systems rather than overprinting all seven into a pile.
-        // Both lines share ONE world anchor and are separated in SCREEN space by
-        // Scene.stackLabels — see the note there. Giving them their own world
-        // positions is what made the two lines print through each other as the
-        // camera pulled back.
-        const prio = 40 + Math.round(best);
-        const nm = Scene.makeTextSprite(`${s.name.toUpperCase()} ${s.season}`, {
-          size: 30, color: '#fdeedd', weight: 800, track: 2 });
-        Scene.registerLabel(nm, 10, 220, 1, 46, prio, `h-${s.sid}`);
-        const sub = Scene.makeTextSprite(`${c.abbr} · peak ${Math.round(best)} kt`, {
-          size: 23, color: c.css, weight: 700 });
-        Scene.registerLabel(sub, 10, 95, 1, 32, prio - 1, `h-${s.sid}`);
-        for (const l of [nm, sub]) l.position.set(px, 2.1, pz);
-        Scene.stackLabels([nm, sub]);
-        g.add(nm, sub);
+        const nm = Scene.makeTextSprite(`${s.name.toUpperCase()} ${s.season} · ${Math.round(best)} kt`, {
+          size: 24, color: c.css, weight: 700 });
+        nm.position.set(px, 1.6, pz);
+        Scene.registerLabel(nm, 10, 90, 1, 30, 20 + Math.round(best), `h-${s.sid}`);
+        g.add(nm);
       }
       g.userData.sid = s.sid;
       this.group.add(g);
@@ -150,34 +147,59 @@ export const Hazard = {
     }
   },
 
-  // ------------------------------------------------------- forecast + cone
-  buildForecastVis() {
-    const f = this.forecast;
+  // -------------------------------------- predicted systems at the timestamp
+  rebuildLive() {
+    const idx = this.state ? this.state.timeIdx : 0;
+    if (idx === this._livePentad && this.liveGroup) return;
+    this._livePentad = idx;
+
+    this._spinLive = [];
+    disposeGroup(this.liveGroup);
+    this.liveGroup = null;
+    this.coneGroup = null;
+
+    this.systems = prognosticSystemsAt(idx, backtestConeRadii());
+    this._sysPentad = idx;
+
     const g = new THREE.Group();
-    // past (solid) and forecast (dashed) segments
-    const past = f.track.filter(p => p.tau_h <= 0);
-    const fut = f.track.filter(p => p.tau_h >= 0);
-    const toV = p => { const [x, z] = toWorld(p.lon, p.lat); return new THREE.Vector3(x, 0.6, z); };
-    const pastLine = new THREE.Line(
-      new THREE.BufferGeometry().setFromPoints(past.map(toV)),
-      new THREE.LineBasicMaterial({ color: 0xe0975f, transparent: true, opacity: 0.95 }));
+    this.liveGroup = g;
+    this.group.add(g);
+    this.coneGroup = new THREE.Group();
+    g.add(this.coneGroup);
+    for (let k = 0; k < this.systems.length; k++) this.buildSystemVis(this.systems[k], k === 0);
+    this.applyLayerVisibility();
+  },
+
+  buildSystemVis(sys, primary) {
+    const g = this.liveGroup;
+    const toV = (p, y = 0.6) => { const [x, z] = toWorld(p.lon, p.lat); return new THREE.Vector3(x, y, z); };
+    const seed = sys.seed;
+
+    // predicted track — dashed accent line
     const futLine = new THREE.Line(
-      new THREE.BufferGeometry().setFromPoints(fut.map(toV)),
+      new THREE.BufferGeometry().setFromPoints(sys.track.map(p => toV(p))),
       new THREE.LineDashedMaterial({ color: 0xd98a6a, dashSize: 0.5, gapSize: 0.3, transparent: true, opacity: 0.95 }));
     futLine.computeLineDistances();
-    g.add(pastLine, futLine);
+    g.add(futLine);
 
-    // cone of uncertainty — union of circles at forecast taus
-    const coneShape = [];
-    const taus = Object.keys(f.coneRadiiKm).map(Number).sort((a, b) => a - b);
+    // cone of uncertainty sized from the model's OWN backtested track errors
+    const radii = sys.coneRadiiKm || { 0: 0, 24: 60, 48: 105, 72: 170 };
+    const ks = Object.keys(radii).map(Number).sort((a, b) => a - b);
+    const kLast = ks[ks.length - 1], kPrev = ks.length > 1 ? ks[ks.length - 2] : 0;
+    const slope = kLast > kPrev ? (radii[kLast] - (radii[kPrev] || 0)) / (kLast - kPrev) : 2;
+    const rAt = tau => {
+      if (tau >= kLast) return radii[kLast] + slope * (tau - kLast);   // extrapolate past +72 h
+      let lo = ks[0], hi = kLast;
+      for (const k of ks) { if (k <= tau) lo = k; if (k >= tau) { hi = k; break; } }
+      if (hi === lo) return radii[lo];
+      return radii[lo] + (radii[hi] - radii[lo]) * (tau - lo) / (hi - lo);
+    };
+    const fut = sys.track;
     const left = [], right = [];
-    for (const tau of taus) {
-      const p = fut.find(q => q.tau_h === tau);
-      if (!p) continue;
-      const rDeg = f.coneRadiiKm[tau] / 111;
-      // direction of travel
-      const nx = fut[Math.min(fut.length - 1, fut.indexOf(p) + 1)] || p;
-      const pv = fut[Math.max(0, fut.indexOf(p) - 1)] || p;
+    for (let i = 0; i < fut.length; i++) {
+      const p = fut[i];
+      const rDeg = rAt(p.tau_h) / 111;
+      const nx = fut[Math.min(fut.length - 1, i + 1)], pv = fut[Math.max(0, i - 1)];
       let dx = nx.lon - pv.lon, dy = nx.lat - pv.lat;
       const L = Math.hypot(dx, dy) || 1; dx /= L; dy /= L;
       left.push([p.lon - dy * rDeg, p.lat + dx * rDeg]);
@@ -191,80 +213,61 @@ export const Hazard = {
       const coneGeo = new THREE.ShapeGeometry(shape);
       coneGeo.rotateX(Math.PI / 2);
       const cone = new THREE.Mesh(coneGeo, new THREE.MeshBasicMaterial({
-        color: 0xd98a6a, transparent: true, opacity: 0.14, side: THREE.DoubleSide, depthWrite: false }));
+        color: 0xd98a6a, transparent: true, opacity: 0.13, side: THREE.DoubleSide, depthWrite: false }));
       cone.position.y = 0.45;
       cone.renderOrder = 30;
       const edgePts = poly.map(([lo, la]) => { const [x, z] = toWorld(lo, la); return new THREE.Vector3(x, 0.5, z); });
       edgePts.push(edgePts[0]);
       const edge = new THREE.Line(new THREE.BufferGeometry().setFromPoints(edgePts),
-        new THREE.LineBasicMaterial({ color: 0xd98a6a, transparent: true, opacity: 0.5 }));
-      this.coneGroup = new THREE.Group();
+        new THREE.LineBasicMaterial({ color: 0xd98a6a, transparent: true, opacity: 0.45 }));
       this.coneGroup.add(cone, edge);
-      g.add(this.coneGroup);
     }
 
-    // ---- storm centre: full 3D animated cyclone -----------------------------
-    // Layered rain bands, a flaring eyewall funnel, CDO dome and differentially
-    // rotating vortex streaks, all sized and organised by max sustained wind.
-    const now = f.track.find(p => p.tau_h === 0);
-    const [cx, cz] = toWorld(now.lon, now.lat);
-    const cat = imdCat(now.wind_kt);
-    const cyc = makeCyclone({ windKt: now.wind_kt, lat: now.lat, color: cat.color, detail: 'full', scale: 1.15 });
+    // genesis seed — pulsing disturbance marker at the OGP maximum
+    const [cx, cz] = toWorld(seed.lon, seed.lat);
+    const seedCat = imdCat(sys.track[0].wind_kt);
+    const cyc = makeCyclone({
+      windKt: Math.max(30, sys.track[0].wind_kt), lat: seed.lat, color: seedCat.color,
+      detail: primary ? 'full' : 'compact', scale: primary ? 0.9 : 0.6 });
     cyc.position.set(cx, 0.55, cz);
     g.add(cyc);
-    this._spin.push(cyc);
-    this.liveCyclone = cyc;
+    this._spinLive.push(cyc);
 
-    // RSMC-style stacked callout above the eye: name / category / wind+pressure
     const m = cyc.userData.metrics;
     const top = 0.55 + m.H * 1.25;
-    // All three lines share ONE world anchor just above the cloud shield; the
-    // leading between them is applied in SCREEN space by Scene.stackLabels, so
-    // the block stays rigid at every zoom instead of splaying apart when you
-    // close in and collapsing into itself when you pull back.
-    const nameLbl = Scene.makeTextSprite(f.name.split(' ')[0].toUpperCase(), {
-      size: 40, color: '#fff1e2', weight: 800, track: 4 });
-    Scene.registerLabel(nameLbl, 8, 260, 1, 40, 400, 'live');
-    const catLbl = Scene.makeTextSprite(`${cat.abbr} · ${cat.name}`, {
-      size: 30, color: cat.css, weight: 700 });
-    Scene.registerLabel(catLbl, 8, 150, 1, 34, 399, 'live');
-    const wLbl = Scene.makeTextSprite(`${Math.round(now.wind_kt)} kt · ${now.pres_mb} hPa · ${fmtLL(now.lon, now.lat)}`, {
-      size: 26, color: '#e6d3c2', weight: 600 });
-    Scene.registerLabel(wLbl, 8, 90, 1, 26, 398, 'live');
+    const stk = `sys-${sys.id}`;
+    const basePrio = primary ? 400 : 360;
+    const pkCat = imdCat(sys.peak.wind_kt);
+    const nameLbl = Scene.makeTextSprite(`PREDICTED SYSTEM ${sys.id}`, {
+      size: primary ? 36 : 29, color: '#fff1e2', weight: 800, track: 3 });
+    Scene.registerLabel(nameLbl, 8, 260, 1, 40, basePrio, stk);
+    const catLbl = Scene.makeTextSprite(
+      `${sys.basinName} · formation P ${sys.probPct}%`, {
+      size: primary ? 27 : 22, color: sys.levelInfo.level >= 2 ? '#e0975f' : '#d4bc5c', weight: 700 });
+    Scene.registerLabel(catLbl, 8, 150, 1, 34, basePrio - 1, stk);
+    const wLbl = Scene.makeTextSprite(
+      `peak ${pkCat.abbr} ${Math.round(sys.peak.wind_kt)} kt @ +${sys.peak.tau_h}h · ${fmtLL(seed.lon, seed.lat)}`, {
+      size: primary ? 24 : 20, color: '#e6d3c2', weight: 600 });
+    Scene.registerLabel(wLbl, 8, 90, 1, 26, basePrio - 2, stk);
     for (const l of [nameLbl, catLbl, wLbl]) l.position.set(cx, top + 0.05, cz);
     Scene.stackLabels([nameLbl, catLbl, wLbl]);
-    // leader line from the callout stack down to the eye
     const leader = new THREE.Line(
       new THREE.BufferGeometry().setFromPoints([
         new THREE.Vector3(cx, 0.6, cz), new THREE.Vector3(cx, top - 0.15, cz)]),
-      new THREE.LineBasicMaterial({ color: cat.color, transparent: true, opacity: 0.35 }));
+      new THREE.LineBasicMaterial({ color: seedCat.color, transparent: true, opacity: 0.35 }));
     g.add(nameLbl, catLbl, wLbl, leader);
 
-    // wind-radii callouts on the sea surface (gale / storm / hurricane force)
-    const radii = [
-      ['R34 gale 34 kt', m.R34, '#d9b48f'],
-      ...(now.wind_kt >= 50 ? [['R50 storm 50 kt', m.R50, '#e0975f']] : []),
-      ...(now.wind_kt >= 64 ? [['R64 hurricane 64 kt', m.R64, '#ffd9c0']] : [])
-    ];
-    for (const [txt, r, col] of radii) {
-      const s = Scene.makeTextSprite(`${txt} · ${Math.round(r * 111)} km`, {
-        size: 22, color: col, weight: 600 });
-      s.position.set(cx + r * 0.71, 0.75, cz + r * 0.71);
-      Scene.registerLabel(s, 10, 48, 1, 24, 30);
-      g.add(s);
-    }
-
-    // ---- forecast positions: small cyclones along the forecast path ---------
-    for (const p of fut) {
-      if (p.tau_h === 0) continue;
+    // forecast positions every 24 h: mini cyclones + lead labels
+    for (const p of sys.track) {
+      if (p.tau_h === 0 || p.tau_h % 24 !== 0) continue;
       const [x, z] = toWorld(p.lon, p.lat);
       const pc = imdCat(p.wind_kt);
       const mini = makeCyclone({
         windKt: p.wind_kt, lat: p.lat, color: pc.color, detail: 'compact', scale: 0.34 });
       mini.position.set(x, 0.5, z);
-      mini.userData.phase = p.tau_h * 0.07;        // desync so they don't pulse in lockstep
+      mini.userData.phase = p.tau_h * 0.07;
       g.add(mini);
-      this._spin.push(mini);
+      this._spinLive.push(mini);
       const d = new THREE.Mesh(new THREE.SphereGeometry(0.16, 10, 8),
         new THREE.MeshBasicMaterial({ color: pc.color }));
       d.position.set(x, 0.62, z);
@@ -275,17 +278,31 @@ export const Hazard = {
       Scene.registerLabel(tl, 9, 85, 1, 30, 200 - p.tau_h);
       g.add(tl);
     }
-    this.forecastGroup = g;
-    this.group.add(g);
+
+    // predicted landfall marker + surge label
+    if (sys.surge) {
+      const s = sys.surge;
+      const [lx, lz] = toWorld(s.landfall.lon, s.landfall.lat);
+      const ring = new THREE.Mesh(new THREE.RingGeometry(0.35, 0.55, 24),
+        new THREE.MeshBasicMaterial({ color: 0xc05138, transparent: true, opacity: 0.85, side: THREE.DoubleSide }));
+      ring.rotation.x = -Math.PI / 2;
+      ring.position.set(lx, 0.6, lz);
+      g.add(ring);
+      const sl = Scene.makeTextSprite(
+        `LANDFALL +${s.landfall.tau_h}h · surge ~${s.surgeM} m`, {
+        size: 24, color: '#f4b9a2', weight: 700 });
+      sl.position.set(lx, 2.3, lz);
+      Scene.registerLabel(sl, 9, 130, 1, 30, 380);
+      g.add(sl);
+    }
   },
 
   // ------------------------------------------------------- TCHP overlay
   buildTCHP() {
-    const NX = 120, NY = 94;
     const geo = new THREE.PlaneGeometry(74, 58, 1, 1);
     geo.rotateX(-Math.PI / 2);
     this.tchpCanvas = document.createElement('canvas');
-    this.tchpCanvas.width = NX; this.tchpCanvas.height = NY;
+    this.tchpCanvas.width = 120; this.tchpCanvas.height = 94;
     this.tchpTex = new THREE.CanvasTexture(this.tchpCanvas);
     this.tchpTex.magFilter = THREE.LinearFilter;
     const mat = new THREE.MeshBasicMaterial({
@@ -303,14 +320,13 @@ export const Hazard = {
     const img = ctx.createImageData(NX, NY);
     const tn = tNorm(this.state.timeIdx);
     for (let j = 0; j < NY; j++) {
-      const lat = 30 - (j / (NY - 1)) * 58;      // canvas top = north
+      const lat = 30 - (j / (NY - 1)) * 58;
       for (let i = 0; i < NX; i++) {
         const lon = 38 + (i / (NX - 1)) * 74;
         const o = (j * NX + i) * 4;
         const bd = Bathy.at(lon, lat);
         if (bd > -8) { img.data[o + 3] = 0; continue; }
         const tchp = tchpAt(lon, lat, tn, -bd);
-        // ramp: 0 transparent → 50 amber → 100 orange → 150+ deep red
         const t = Math.min(1, tchp / 150);
         if (tchp < 16) { img.data[o + 3] = 0; continue; }
         const r = 120 + 135 * t, g = 150 - 90 * t, b = 90 - 60 * t;
@@ -322,11 +338,53 @@ export const Hazard = {
     this.tchpTex.needsUpdate = true;
   },
 
+  // ------------------------------------------------------- OGP overlay
+  buildOGP() {
+    const geo = new THREE.PlaneGeometry(74, 58, 1, 1);
+    geo.rotateX(-Math.PI / 2);
+    this.ogpCanvas = document.createElement('canvas');
+    this.ogpCanvas.width = 110; this.ogpCanvas.height = 86;
+    this.ogpTex = new THREE.CanvasTexture(this.ogpCanvas);
+    this.ogpTex.magFilter = THREE.LinearFilter;
+    const mat = new THREE.MeshBasicMaterial({
+      map: this.ogpTex, transparent: true, opacity: 0.85, depthWrite: false, side: THREE.DoubleSide });
+    this.ogpMesh = new THREE.Mesh(geo, mat);
+    this.ogpMesh.position.y = 0.38;
+    this.ogpMesh.renderOrder = 27;
+    this.ogpMesh.visible = false;
+    this.group.add(this.ogpMesh);
+  },
+
+  paintOGP() {
+    const NX = this.ogpCanvas.width, NY = this.ogpCanvas.height;
+    const ctx = this.ogpCanvas.getContext('2d');
+    const img = ctx.createImageData(NX, NY);
+    const doy = this.state.timeIdx * 5 + 2.5;
+    for (let j = 0; j < NY; j++) {
+      const lat = 30 - (j / (NY - 1)) * 58;
+      for (let i = 0; i < NX; i++) {
+        const lon = 38 + (i / (NX - 1)) * 74;
+        const o = (j * NX + i) * 4;
+        const v = ogpAt(lon, lat, doy);
+        if (v < 0.06) { img.data[o + 3] = 0; continue; }
+        const t = Math.min(1, v / 0.75);
+        img.data[o] = 120 + 135 * t;
+        img.data[o + 1] = 60 + 30 * (1 - t);
+        img.data[o + 2] = 180 - 60 * t;
+        img.data[o + 3] = 50 + 170 * t;
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+    this.ogpTex.needsUpdate = true;
+  },
+
   // ------------------------------------------------------- toggles
   setEnabled(on) {
     this.group.visible = on;
     if (on) {
+      this.rebuildLive();
       if (this.visible.tchp) this.paintTCHP();
+      if (this.visible.ogp) this.paintOGP();
       this.applyLayerVisibility();
     }
   },
@@ -334,20 +392,35 @@ export const Hazard = {
     this.visible[layer] = on;
     this.applyLayerVisibility();
     if (layer === 'tchp' && on) this.paintTCHP();
+    if (layer === 'ogp' && on) this.paintOGP();
   },
   applyLayerVisibility() {
     for (const s of this.storms) if (s._group) s._group.visible = this.visible.tracks;
     if (this.coneGroup) this.coneGroup.visible = this.visible.cone;
     if (this.tchpMesh) this.tchpMesh.visible = this.visible.tchp;
+    if (this.ogpMesh) this.ogpMesh.visible = this.visible.ogp;
   },
+
+  /** Called on every timeline change: regenerate every prediction. */
   onTimeChange() {
-    if (this.group.visible && this.visible.tchp) this.paintTCHP();
+    this.updateBadge();
+    if (!this.group.visible) return;
+    this.rebuildLive();
+    if (this.visible.tchp) this.paintTCHP();
+    if (this.visible.ogp) this.paintOGP();
+    const panel = document.getElementById('hazard-panel');
+    if (panel && panel.classList.contains('open')) {
+      const now = performance.now();
+      if (!this.state.playing || now - this._panelAt > 450) {
+        this._panelAt = now;
+        this.renderPanel(true);
+      }
+    }
   },
+
   update(elapsed) {
-    // only animate while the hazard theme is on screen — the vortex-streak
-    // buffers are per-frame writes and there is no point paying for them hidden
     if (!this.group || !this.group.visible) return;
-    for (const c of this._spin) {
+    for (const c of [...this._spinStatic, ...this._spinLive]) {
       if (!c.userData.tick) continue;
       let vis = true;
       for (let o = c; o; o = o.parent) if (!o.visible) { vis = false; break; }
@@ -355,177 +428,254 @@ export const Hazard = {
     }
   },
 
-  // ------------------------------------------------------- advisories engine
-  computeAdvisories() {
-    const tn = tNorm(this.state.timeIdx);
-    const month = timeOfStep(this.state.timeIdx).getUTCMonth();
-    const out = [];
-
-    // 1. Active cyclone (demo forecast)
-    const now = this.forecast.track.find(p => p.tau_h === 0);
-    const peak = this.forecast.track.reduce((a, b) => (b.wind_kt > a.wind_kt ? b : a));
-    const land = this.forecast.track[this.forecast.track.length - 1];
-    out.push({
-      level: 'severe', icon: 'fa-hurricane',
-      title: `Cyclonic system ${this.forecast.name.split(' ')[0]} — ${imdCat(now.wind_kt).name}`,
-      body: `Centre near <b>${fmtLL(now.lon, now.lat)}</b>, winds ${now.wind_kt} kt (${Math.round(now.wind_kt * 1.852)} km/h), ${now.pres_mb} hPa. Forecast to intensify to <b>${imdCat(peak.wind_kt).abbr} (${peak.wind_kt} kt)</b> within ${peak.tau_h} h, tracking NW toward <b>${fmtLL(land.lon, land.lat)}</b> (north Andhra/Odisha coast).`,
-      action: 'Fishermen advised not to venture into the central & north Bay of Bengal. Port warnings hoisted.'
-    });
-
-    // 2. Genesis potential from TCHP over the two basins
-    const basins = [
-      { name: 'Bay of Bengal', lon0: 82, lon1: 96, lat0: 6, lat1: 19 },
-      { name: 'Arabian Sea', lon0: 58, lon1: 74, lat0: 6, lat1: 21 }
-    ];
-    for (const b of basins) {
-      let s = 0, c = 0, hi = 0;
-      for (let j = 0; j <= 5; j++) for (let i = 0; i <= 5; i++) {
-        const lon = b.lon0 + (b.lon1 - b.lon0) * i / 5, lat = b.lat0 + (b.lat1 - b.lat0) * j / 5;
-        const bd = Bathy.at(lon, lat);
-        if (bd > -60) continue;
-        const t = tchpAt(lon, lat, tn, -bd);
-        s += t; c++; if (t > hi) hi = t;
-      }
-      const mean = c ? s / c : 0;
-      const seasonOK = (month >= 3 && month <= 5) || (month >= 9 && month <= 11);
-      const level = mean > 70 && seasonOK ? 'warn' : mean > 50 ? 'watch' : 'info';
-      out.push({
-        level, icon: 'fa-fire-flame-curved',
-        title: `${b.name} — cyclone heat potential ${mean > 70 ? 'HIGH' : mean > 50 ? 'ELEVATED' : 'MODERATE'}`,
-        body: `Basin-mean TCHP <b>${mean.toFixed(0)} kJ/cm²</b> (peak ${hi.toFixed(0)}). ${mean > 70 ? 'Upper ocean can sustain rapid intensification if a system forms.' : mean > 50 ? 'Sufficient thermal energy for storm maintenance.' : 'Limited deep warm layer this pentad.'} ${seasonOK ? 'Within a climatological cyclone season window.' : 'Outside the main cyclone seasons.'}`,
-        action: mean > 70 ? 'Monitor genesis parameters; pre-position observation assets.' : 'Routine monitoring.'
-      });
-    }
-
-    // 3. Marine heatwave screening (SST anomaly)
-    let mhwMax = 0, mhwLoc = null, mhwN = 0, tot = 0;
-    for (let la = -20; la <= 24; la += 3.2) for (let lo = 44; lo <= 104; lo += 3.2) {
-      if (Bathy.at(lo, la) > -30) continue;
-      tot++;
-      const a = fieldAnomaly('temp', lo, la, 2, tn, Bathy.at(lo, la));
-      if (a > 1.0) { mhwN++; if (a > mhwMax) { mhwMax = a; mhwLoc = [lo, la]; } }
-    }
-    const mhwPct = tot ? Math.round(mhwN / tot * 100) : 0;
-    out.push({
-      level: mhwMax > 2 ? 'warn' : mhwMax > 1.3 ? 'watch' : 'info',
-      icon: 'fa-temperature-arrow-up',
-      title: `Marine heatwave screening — ${mhwPct}% of domain > +1 °C`,
-      body: mhwLoc
-        ? `Strongest surface warm anomaly <b>+${mhwMax.toFixed(1)} °C</b> near <b>${fmtLL(mhwLoc[0], mhwLoc[1])}</b>. ${mhwMax > 2 ? 'Category-II MHW conditions likely — coral bleaching risk elevated.' : 'Within moderate anomaly range.'}`
-        : 'No significant warm anomalies this pentad.',
-      action: mhwMax > 2 ? 'Issue bleaching alert for reef systems (Lakshadweep, Gulf of Mannar, Andaman).' : 'No action required.'
-    });
-
-    // 4. Upwelling / fishery advisory (SW monsoon)
-    const somaliSST = sstF(52, 9, tn), openSST = sstF(65, 8, tn);
-    const upwStrength = openSST - somaliSST;
-    if (upwStrength > 1.5) {
-      out.push({
-        level: 'info', icon: 'fa-fish',
-        title: 'Active upwelling — Somali & west-coast PFZ favourable',
-        body: `Coastal SST depression of <b>${upwStrength.toFixed(1)} °C</b> versus the open ocean indicates active nutrient upwelling. Chlorophyll blooms along Somalia/Oman and the Kerala shelf mark productive potential fishing zones.`,
-        action: 'PFZ advisories updated — expect elevated catch along upwelling fronts.'
-      });
-    }
-
-    // 5. High-wave / swell surge in the SW monsoon
-    if (month >= 5 && month <= 8) {
-      out.push({
-        level: 'watch', icon: 'fa-water',
-        title: 'SW-monsoon swell — rough seas, west coast of India',
-        body: 'Persistent monsoon winds over the western Arabian Sea drive <b>2.5–4 m significant wave heights</b> toward the Kerala–Karnataka coast. Swell-surge (kallakkadal-type) episodes possible at the coast.',
-        action: 'Small craft warned; beach advisories in effect for the SW coast.'
-      });
-    }
-
-    return out;
+  updateBadge() {
+    const b = document.getElementById('hz-badge');
+    if (!b) return;
+    const idx = this.state ? this.state.timeIdx : 0;
+    if (idx === this._badgePentad) return;
+    this._badgePentad = idx;
+    // badge = number of engine-predicted systems at the selected timestamp
+    const n = this._systemsFor(idx).length;
+    b.textContent = n;
+    b.style.display = n ? '' : 'none';
   },
 
+  _systemsFor(idx) {
+    // Cache keyed on its OWN pentad marker (_sysPentad), not _livePentad:
+    // the Advisories tab asks for arbitrary pentads (e.g. the daily digest
+    // uses "now" while the timeline sits elsewhere), and reusing the 3D
+    // rebuild marker here let one caller poison the other's systems.
+    if (idx !== this._sysPentad || !this.systems) {
+      this.systems = prognosticSystemsAt(idx, backtestConeRadii());
+      this._sysPentad = idx;
+    }
+    return this.systems;
+  },
+
+
   // ------------------------------------------------------- panel
-  renderPanel() {
+  renderPanel(refresh = false) {
     const panel = document.getElementById('hazard-panel');
-    document.getElementById('stats-panel').classList.remove('open');
-    document.getElementById('inspector').classList.remove('open');
-    document.getElementById('analysis-panel').classList.remove('open');
-    panel.classList.add('open');
+    if (!refresh) {
+      document.getElementById('stats-panel').classList.remove('open');
+      document.getElementById('inspector').classList.remove('open');
+      document.getElementById('analysis-panel').classList.remove('open');
+      panel.classList.add('open');
+    }
     const body = document.getElementById('hz-body');
-    const adv = this.computeAdvisories();
-    const LVL = { severe: ['SEVERE', '#c05138'], warn: ['WARNING', '#d98a6a'], watch: ['WATCH', '#d4bc5c'], info: ['ADVISORY', '#7fa8cc'] };
+    const keepScroll = refresh ? body.scrollTop : 0;
+    const idx = this.state.timeIdx;
+    const phase = stepPhase(idx);
+    const systems = this._systemsFor(idx);
+    const env = envIndices(idx);
+    const basins = basinOutlook(idx);
+    const RISK = ['low', 'mod', 'high', 'sev'];
+    const RISKW = ['LOW', 'MOD', 'HIGH', 'SEVERE'];
+    const cycP = Math.max(...basins.map(b => b.prob), 0);
+    const cycLevel = systems.length ? systems[0].levelInfo.level : (cycP >= 0.09 ? 1 : 0);
+    const overallLevel = Math.max(cycLevel, env.mhw.level, env.bleach.level, env.hab.level, env.omz.level, env.seas.level);
+    const overall = [
+      ['ALL CLEAR', 'No elevated hazards'],
+      ['WATCH', 'Stay aware'],
+      ['WARNING', 'Action may be needed'],
+      ['SEVERE', 'Act now']
+    ][Math.min(3, overallLevel)];
+    const overallClass = ['ok', 'mod', 'high', 'sev'][Math.min(3, overallLevel)];
+
+    const tile = (label, level, val, icon) => `
+      <div class="hz-tile rk-${RISK[level]}">
+        <i class="fa-solid ${icon}"></i>
+        <span class="hz-tile-k">${label}</span>
+        <span class="hz-tile-v">${val}</span>
+        <span class="hz-tile-l">${RISKW[level]}</span>
+      </div>`;
+
+    const sec = (icon, title, meta = '') => `
+      <div class="hz-sec"><i class="fa-solid ${icon}"></i><span>${title}</span>${meta ? `<em>${meta}</em>` : ''}</div>`;
+
+    // ---- predicted systems ----
+    let sysHTML = '';
+    if (systems.length) {
+      sysHTML = systems.map((sys, k) => {
+        const pkCat = imdCat(sys.peak.wind_kt);
+        const s = sys.surge;
+        const rows = sys.track.filter(p => p.tau_h > 0 && p.tau_h % 24 === 0).map(p => `<tr>
+            <td>+${p.tau_h}h</td>
+            <td>${fmtLL(p.lon, p.lat)}</td>
+            <td style="color:${imdCat(p.wind_kt).css}">${imdCat(p.wind_kt).abbr} ${p.wind_kt}kt</td>
+            <td>${p.overLand ? '<span style="color:#c8a27b">inland</span>' : (p.tchp != null ? p.tchp + '<span class="hz-unit"> kJ/cm²</span>' : '—')}</td>
+          </tr>`).join('');
+        return `
+        <div class="hz-live">
+          <div class="hz-live-head">
+            <span class="hz-live-badge" style="--c:${sys.levelInfo.level >= 2 ? '#e0975f' : '#d4bc5c'}">${sys.probPct}%</span>
+            <div class="hz-live-title">
+              <div class="hz-live-name"><b>Predicted system ${sys.id}</b><span class="hz-analog-pill">5-day forecast</span></div>
+              <small>${sys.basinName} · likely formation near ${fmtLL(sys.seed.lon, sys.seed.lat)}</small>
+            </div>
+          </div>
+          <div class="hz-kv-row hz-kv-primary">
+            <span class="hz-kv"><b>Peak</b>${pkCat.abbr} ${Math.round(sys.peak.wind_kt)} kt</span>
+            ${s ? `<span class="hz-kv warn"><b>Landfall</b>+${s.landfall.tau_h} h</span>
+            <span class="hz-kv warn"><b>Surge</b>~${s.surgeM} m</span>
+            <span class="hz-kv"><b>Seas</b>${s.seasM} m</span>` : '<span class="hz-kv"><b>Landfall</b>None</span>'}
+          </div>
+          ${k === 0 ? `<div class="chart-block hz-main-chart">
+            <canvas class="chart-canvas" id="hz-fc-int"></canvas>
+          </div>` : ''}
+          <details class="hz-details hz-forecast-details">
+            <summary><i class="fa-solid fa-chevron-right hz-chev"></i>Track details</summary>
+            <table class="hz-fc-table">
+              <thead><tr><th>Lead</th><th>Centre</th><th>Intensity</th><th>TCHP</th></tr></thead>
+              <tbody>${rows}</tbody>
+            </table>
+          </details>
+        </div>`;
+      }).join('');
+    } else {
+      sysHTML = `
+      <div class="hz-live quiet">
+        <i class="fa-solid fa-circle-check"></i>
+        <div><b>No cyclone formation expected</b>
+        <small>Bay of Bengal ${basins.find(b => b.id === 'bob').probPct}% · Arabian Sea ${basins.find(b => b.id === 'as').probPct}%</small></div>
+      </div>`;
+    }
+
+    // ---- verification (track backtest + genesis backtest) ----
+    let bt = null, gbt = null, btErr = null;
+    try { bt = runBacktest(); gbt = genesisBacktest(); } catch (e) { btErr = String(e); }
+    const btHTML = bt ? `
+      <div class="chart-title" style="margin:8px 0 4px">Track &amp; intensity <span class="lgd">${bt.storms} storms · ${bt.seasons}</span></div>
+      <table class="hz-fc-table">
+        <thead><tr><th>Lead</th><th>VARUNA</th><th>Persistence</th><th>IMD MME '23</th><th>Vmax MAE</th></tr></thead>
+        <tbody>
+          ${bt.taus.map(t => {
+            const r = bt.table[t];
+            if (r.trackKm == null) return '';
+            const beats = r.trackKm < r.persistKm;
+            return `<tr>
+              <td>+${t}h</td>
+              <td style="color:${beats ? '#8fd0a0' : '#e0b090'}">${Math.round(r.trackKm)}<span class="hz-unit"> km</span></td>
+              <td>${Math.round(r.persistKm)}<span class="hz-unit"> km</span></td>
+              <td>${bt.imd[t]}<span class="hz-unit"> km</span></td>
+              <td>${r.intMAE.toFixed(1)}<span class="hz-unit"> kt</span> <span class="hz-unit">(pers ${r.persistMAE.toFixed(1)})</span></td>
+            </tr>`;
+          }).join('')}
+        </tbody>
+      </table>
+      <div class="hz-bt-note">${bt.points} forecasts, leave-one-out. Green = beats persistence. IMD MME = official RSMC 2023 errors.</div>
+      ${gbt ? `
+      <div class="chart-title" style="margin:10px 0 4px">Formation probability <span class="lgd">${gbt.events} real events · ${gbt.years}</span></div>
+      <div class="hz-kv-row">
+        <span class="hz-kv"><b>Brier skill</b>${(gbt.bss * 100).toFixed(0)}%</span>
+        <span class="hz-kv"><b>Capture</b>${(gbt.captureTopQuartile * 100).toFixed(0)}%</span>
+        ${Object.values(gbt.perBasin).map(b => `<span class="hz-kv"><b>${b.name}</b> BSS ${(b.bss * 100).toFixed(0)}%</span>`).join('')}
+      </div>
+      <table class="hz-fc-table">
+        <thead><tr><th>Bin</th><th>n</th><th>Forecast</th><th>Observed</th></tr></thead>
+        <tbody>${gbt.reliability.map(r => `<tr>
+          <td>${r.bin}</td><td>${r.n}</td>
+          <td>${(r.forecast * 100).toFixed(1)}%</td>
+          <td>${(r.observed * 100).toFixed(1)}%</td>
+        </tr>`).join('')}</tbody>
+      </table>
+      <div class="hz-bt-note">Calibrated = observed rate matches the forecast in every bin.</div>` : ''}`
+      : `<div class="hz-bt-note">Verification unavailable: ${btErr}</div>`;
 
     body.innerHTML = `
-      <div class="hz-toggles">
-        <button class="tog ${this.visible.tracks ? 'on' : ''}" data-hz="tracks"><span class="tog-swatch" style="--sw:#d98a6a"></span><span class="tog-name">Best tracks (IBTrACS)</span><span class="tog-meta">${this.storms.length} real</span></button>
-        <button class="tog ${this.visible.cone ? 'on' : ''}" data-hz="cone"><span class="tog-swatch" style="--sw:#e0975f"></span><span class="tog-name">Forecast cone</span><span class="tog-meta">+72 h</span></button>
-        <button class="tog ${this.visible.tchp ? 'on' : ''}" data-hz="tchp"><span class="tog-swatch" style="--sw:#c05138"></span><span class="tog-name">Cyclone heat potential</span><span class="tog-meta">kJ/cm²</span></button>
+      <div class="hz-timestamp">
+        <i class="fa-regular fa-clock"></i>
+        <b>${fmtPentad(idx)}</b>
+        <span class="hz-phase ${phase}">${phase.toUpperCase()}</span>
+      </div>
+      <div class="hz-status rk-${overallClass}">
+        <span class="hz-status-dot"></span>
+        <div><b>${overall[0]}</b><small>${overall[1]}</small></div>
+        <em>Live ocean model</em>
       </div>
 
-      <div class="chart-block" style="margin-top:12px">
-        <div class="chart-title">Forecast intensity — ${this.forecast.name.split(' ')[0]} <span class="lgd"><span><i style="background:#e0975f"></i>Vmax</span></span></div>
-        <canvas class="chart-canvas" id="hz-intensity"></canvas>
+      ${sec('fa-gauge-high', 'Risk now')}
+      <div class="hz-tiles">
+        ${tile('Cyclone', cycLevel, `${Math.round(cycP * 100)}%`, 'fa-hurricane')}
+        ${tile('Heatwave', env.mhw.level, env.mhw.max > 0 ? `+${env.mhw.max.toFixed(1)}°C` : '—', 'fa-temperature-arrow-up')}
+        ${tile('Bleaching', env.bleach.level, `${env.bleach.worst.hotspot >= 0 ? '+' : ''}${env.bleach.worst.hotspot.toFixed(1)}°C`, 'fa-disease')}
+        ${tile('HAB/Bloom', env.hab.level, `${env.hab.ratio.toFixed(1)}×`, 'fa-bacteria')}
+        ${tile('Hypoxia', env.omz.level, env.omz.topM ? `${env.omz.topM} m` : '—', 'fa-lungs')}
+        ${tile('Rough seas', env.seas.level, env.seas.monsoon ? '2.5–4 m' : 'calm', 'fa-water')}
       </div>
 
-      <div class="chart-title" style="margin:2px 0 8px">Active advisories · pentad ${this.state.timeIdx + 1}/73</div>
-      ${adv.map(a => `
-        <div class="hz-card lvl-${a.level}">
-          <div class="hz-card-head">
-            <i class="fa-solid ${a.icon}"></i>
-            <span class="hz-lvl" style="--lv:${LVL[a.level][1]}">${LVL[a.level][0]}</span>
-            <span class="hz-title">${a.title}</span>
-          </div>
-          <div class="hz-body-text">${a.body}</div>
-          <div class="hz-action"><i class="fa-solid fa-bullhorn"></i>${a.action}</div>
-        </div>`).join('')}
+      ${sec('fa-hurricane', 'Cyclone outlook', systems.length ? `${systems.length} predicted` : 'clear')}
+      ${sysHTML}
 
-      <div class="chart-title" style="margin:14px 0 8px">Historical storms in view (real IBTrACS)</div>
-      <div class="hz-storm-list">
-        ${this.storms.map(s => {
-          const peak = s.track.reduce((a, b) => ((b.wind_kt || 0) > (a.wind_kt || 0) ? b : a), s.track[0]);
-          const c = imdCat(peak.wind_kt);
-          return `<button class="hz-storm" data-sid="${s.sid}">
-            <span class="hz-dot" style="--c:${c.css}"></span>
-            <span class="hz-sname">${s.name}</span>
-            <span class="hz-smeta">${s.season} · ${c.abbr} · ${Math.round(peak.wind_kt || 0)} kt</span>
-          </button>`;
-        }).join('')}
+      ${sec('fa-calendar-days', 'Annual formation chance')}
+      <div class="chart-block hz-risk-chart">
+        <canvas class="chart-canvas" id="hz-risk-strip" style="cursor:pointer"></canvas>
+        <div class="chart-hint"><i class="fa-solid fa-hand-pointer"></i>Click the chart to inspect another date</div>
       </div>
-      <div class="ana-actions">
-        <button class="mini-btn" id="hz-exp"><i class="fa-solid fa-download"></i> Advisories JSON</button>
-        <button class="mini-btn" id="hz-fly"><i class="fa-solid fa-location-crosshairs"></i> Fly to storm</button>
-      </div>
-      <div class="note-box"><i class="fa-solid fa-satellite-dish"></i>Tracks are <b>real IBTrACS v04r01 best-track data</b> (NOAA NCEI). The forecast storm & cone demonstrate the advisory pipeline; in production they bind to the <b>RSMC New Delhi / IMD bulletin feed</b> with the same schema.</div>`;
 
-    requestAnimationFrame(() =>
-      drawStormIntensity(document.getElementById('hz-intensity'), this.forecast.track));
+      <details class="hz-details hz-tools-details">
+        <summary><i class="fa-solid fa-chevron-right hz-chev"></i>Map overlays</summary>
+        <div class="hz-toggles">
+          <button class="tog ${this.visible.cone ? 'on' : ''}" data-hz="cone"><span class="tog-swatch" style="--sw:#e0975f"></span><span class="tog-name">Forecast cone</span><span class="tog-meta">120 h</span></button>
+          <button class="tog ${this.visible.ogp ? 'on' : ''}" data-hz="ogp"><span class="tog-swatch" style="--sw:#c46cc0"></span><span class="tog-name">Formation potential</span><span class="tog-meta">0–1</span></button>
+          <button class="tog ${this.visible.tchp ? 'on' : ''}" data-hz="tchp"><span class="tog-swatch" style="--sw:#c05138"></span><span class="tog-name">Ocean heat</span><span class="tog-meta">kJ/cm²</span></button>
+          <button class="tog ${this.visible.tracks ? 'on' : ''}" data-hz="tracks"><span class="tog-swatch" style="--sw:#d98a6a"></span><span class="tog-name">Training tracks</span><span class="tog-meta">${this.storms.length}</span></button>
+        </div>
+      </details>
+
+      <details class="hz-details" ${this._btOpen ? 'open' : ''} id="hz-bt-details">
+        <summary><i class="fa-solid fa-chevron-right hz-chev"></i>Model accuracy</summary>
+        ${btHTML}
+      </details>
+
+      <div class="ana-actions hz-actions">
+        <button class="mini-btn" id="hz-exp"><i class="fa-solid fa-download"></i> Export data</button>
+        ${systems.length ? '<button class="mini-btn primary" id="hz-fly"><i class="fa-solid fa-location-crosshairs"></i> Show on map</button>' : ''}
+      </div>
+      <div class="hz-source"><i class="fa-solid fa-shield-halved"></i> WOA23 · GODAS · MODIS · IBTrACS</div>`;
+
+    if (systems.length) requestAnimationFrame(() => {
+      const cv = document.getElementById('hz-fc-int');
+      if (cv) drawForecastIntensity(cv, { past: [], fc: systems[0].track, verify: [] });
+    });
+    requestAnimationFrame(() => {
+      const cv = document.getElementById('hz-risk-strip');
+      if (!cv) return;
+      const strip = annualRiskStrip();
+      drawProbStrip(cv, strip.risk, strip.obs, idx);
+      cv.onclick = e => {
+        const r = cv.getBoundingClientRect();
+        const p = Math.round((e.clientX - r.left) / r.width * 72);
+        this.actions.setTimeIndex(Math.max(0, Math.min(72, p)));
+        toast(`Jumped to pentad ${p + 1} — ${fmtPentad(p)}`, 'fa-clock');
+      };
+    });
 
     body.querySelector('.hz-toggles').addEventListener('click', e => {
       const t = e.target.closest('.tog'); if (!t) return;
       t.classList.toggle('on');
       this.setLayer(t.dataset.hz, t.classList.contains('on'));
     });
-    body.querySelectorAll('.hz-storm').forEach(b => b.onclick = () => {
-      const s = this.storms.find(x => x.sid === b.dataset.sid);
-      if (!s) return;
-      if (!this.visible.tracks) { this.setLayer('tracks', true); body.querySelector('[data-hz="tracks"]')?.classList.add('on'); }
-      const mid = s.track[Math.floor(s.track.length / 2)];
-      this.actions.flyTo(Math.min(108, Math.max(42, mid.lon)), Math.min(27, Math.max(-25, mid.lat)), 42);
-      toast(`Cyclone ${s.name} (${s.season}) — real IBTrACS track`, 'fa-hurricane');
-    });
+    const btd = document.getElementById('hz-bt-details');
+    if (btd) btd.addEventListener('toggle', () => { this._btOpen = btd.open; });
     document.getElementById('hz-exp').onclick = () => {
-      downloadJSON('varuna_advisories.json', {
+      downloadJSON('varuna_hazard_bulletin.json', {
         issued: new Date().toISOString(),
-        analysisPentad: this.state.timeIdx + 1,
-        analysisDate: timeOfStep(this.state.timeIdx).toISOString().slice(0, 10),
-        advisories: this.computeAdvisories().map(a => ({ ...a, body: a.body.replace(/<[^>]+>/g, '') })),
-        forecastStorm: this.forecast
+        analysisPentad: idx + 1,
+        analysisDate: timeOfStep(idx).toISOString().slice(0, 10),
+        phase,
+        riskDashboard: env,
+        genesisOutlook: basins,
+        predictedSystems: systems,
+        verification: { track: bt, genesis: gbt }
       });
-      toast('Advisory bulletin JSON downloaded', 'fa-download');
+      toast('Hazard bulletin + verification JSON downloaded', 'fa-download');
     };
-    document.getElementById('hz-fly').onclick = () => {
-      const now = this.forecast.track.find(p => p.tau_h === 0);
-      this.actions.flyTo(now.lon, now.lat, 34);
+    const fly = document.getElementById('hz-fly');
+    if (fly) fly.onclick = () => {
+      const s = systems[0].seed;
+      this.actions.flyTo(s.lon, s.lat, 34);
     };
+    if (refresh) body.scrollTop = keepScroll;
   }
 };
-
-// The old flat rotating spiral sprite lived here; storms are now real 3D
-// systems built by ./cyclone.js (makeCyclone).
