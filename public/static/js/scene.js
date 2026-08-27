@@ -983,7 +983,9 @@ export const Scene = {
     //   [name, lon, lat, color, size, near, far]
     const geoNames = [
       // tier 0 (zoomed-out basin names: ARABIAN SEA, BAY OF BENGAL,
-      // INDIAN OCEAN, INDIA) removed by request — no giant far-view type.
+      // INDIAN OCEAN) removed by request — no giant far-view type.
+      // INDIA is kept, at its exact PR 9 spec.
+      ['INDIA',             78.6, 21.5, '#c9b896', 66, 46, 900],
       // tier 1 · seas & islands: mid zoom
       ['Andaman Sea',       96.5,  9.5, '#6b8aa8', 42, 16, 90],
       ['Laccadive Sea',     74,    6.5, '#6b8aa8', 38, 16, 80],
