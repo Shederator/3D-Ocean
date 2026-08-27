@@ -470,8 +470,13 @@ api.get('/hazards/tchp', async (c) => {
 // is never shipped to the browser. The Worker is stateless, so subscriber
 // chat-ids are discovered from Telegram's getUpdates on each call and merged
 // with any ids the client has cached from previous sends (localStorage).
+// Private project: the @varuna1_bot token ships as a built-in default so the
+// alert service works on any deploy without extra setup. A TELEGRAM_BOT_TOKEN
+// binding (Cloudflare secret / .dev.vars) still takes precedence, so the token
+// can be rotated without a code change.
+const TG_DEFAULT_TOKEN = '8848958977:AAELILha6-RFPFtiD_QQwYcZw0APu06GRdk'
 const tgToken = (c: any): string | null =>
-  (c.env && (c.env as any).TELEGRAM_BOT_TOKEN) || null
+  (c.env && (c.env as any).TELEGRAM_BOT_TOKEN) || TG_DEFAULT_TOKEN
 
 async function tgAPI(token: string, method: string, body?: any) {
   const r = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
@@ -506,7 +511,9 @@ async function tgDiscoverChats(token: string, firstReport = ''): Promise<{ id: n
         nowS - (m.date || 0) < 15 * 60 && !tgGreeted.has(m.chat.id)) {
       tgGreeted.add(m.chat.id)
       welcomes.push(tgAPI(token, 'sendMessage', {
-        chat_id: m.chat.id, text: firstReport, parse_mode: 'HTML', disable_web_page_preview: true
+        chat_id: m.chat.id,
+        text: '\u2705 <b>Subscribed.</b> Here are the ocean conditions right now:\n\n' + firstReport,
+        parse_mode: 'HTML', disable_web_page_preview: true
       }).then(result => {
         if (!result.ok) tgGreeted.delete(m.chat.id)
         return result
@@ -528,7 +535,7 @@ const telegramStatus = async (c: any) => {
   let liveReport = ''
   if (c.req.method === 'POST') {
     try { liveReport = String((await c.req.json())?.live_report || '').trim() } catch { /* optional body */ }
-    if (liveReport.length > 4000) return bad(c, 'live_report too long (max 4000 chars)')
+    if (liveReport.length > 3800) return bad(c, 'live_report too long (max 3800 chars)')
   }
   try {
     const me = await tgAPI(token, 'getMe')

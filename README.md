@@ -144,7 +144,7 @@ node tools/playback_qa.mjs
 - **Platform**: Cloudflare Pages (Worker serves the REST API, no bindings needed)
 - **Status**: ✅ Active in sandbox
 - **Tech Stack**: Hono + TypeScript + Three.js + TailwindCSS-free custom dark UI
-- **Last Updated**: 2026-08-27 (new Telegram subscribers now receive the current live report directly; alert formatting and Hazards/Analytics panels simplified for faster operational scanning)
+- **Last Updated**: 2026-08-27 (new Telegram subscribers receive the current live report directly; Telegram formatting rebuilt with blockquote sections + bolded key facts; Hazards/Advisories/Analytics panels trimmed to minimal text; bot token built in)
 
 ## Current limitations and next steps
 - Telegram subscriber discovery uses Bot API polling while the VARUNA app is active; production should move `/start` handling to a Telegram webhook or scheduled Worker for always-on delivery.

@@ -217,69 +217,70 @@ export const Advisory = {
     const STATUS = [
       ['🟢', 'ALL NORMAL'], ['🟡', 'BE CAREFUL'], ['🟠', 'WARNING'], ['🔴', 'DANGER']
     ][top];
-    const phase = stepPhase(idx);
-    const when = phase === 'outlook' ? `outlook for ${fmtPentad(idx)}` : `conditions around ${fmtPentad(idx)}`;
-
     const hazardL = [], sarL = [], fishL = [];
 
     for (const sys of systems) {
       const region = seaRegion(sys.seed.lon, sys.seed.lat);
       const cat = CAT_FRIENDLY[imdCat(sys.peak.wind_kt).abbr] || 'a storm';
-      const chance = sys.prob >= 0.18 ? 'a HIGH chance' : sys.prob >= 0.09 ? 'a fair chance' : 'a small chance';
+      const chance = sys.prob >= 0.18 ? 'High chance' : sys.prob >= 0.09 ? 'Fair chance' : 'Small chance';
       const s = sys.surge;
-      let line = `There is ${chance} (about ${sys.probPct} in 100) that a cyclone forms over ${region}.`;
+      let line = `*${chance} (${sys.probPct}%)* of a cyclone forming over ${region}.`;
       if (s) {
-        line += ` If it forms, it could grow into ${cat} and reach ${coastName(s.landfall.lon, s.landfall.lat)} around ${fmtTau(idx, s.landfall.tau_h)}, pushing sea water about ${s.surgeM} m above normal at the shore.`;
-        sarL.push(`Keep rescue teams and boats ready near ${coastName(s.landfall.lon, s.landfall.lat)} from ${fmtTau(idx, Math.max(0, s.landfall.tau_h - 24))}.`);
-        fishL.push(`${sys.basinName}: do NOT go out fishing in ${region} in the coming days — boats already at sea should head back to the nearest harbour.`);
+        line += `\nIf it forms: ${cat} reaching *${coastName(s.landfall.lon, s.landfall.lat)}* around *${fmtTau(idx, s.landfall.tau_h)}*, with sea water about *${s.surgeM} m* above normal at the shore.`;
+        sarL.push(`Have teams and boats ready near *${coastName(s.landfall.lon, s.landfall.lat)}* from *${fmtTau(idx, Math.max(0, s.landfall.tau_h - 24))}*.`);
+        fishL.push(`*Do not go out* in ${region}. Boats at sea: return to the nearest harbour.`);
       } else {
-        line += ` It is expected to stay over the open sea for the next 5 days.`;
-        sarL.push(`Very rough seas possible around ${region} — vessels should keep well clear of that area.`);
-        fishL.push(`${sys.basinName}: avoid deep-sea fishing trips toward ${region} until the situation clears.`);
+        line += `\nExpected to stay over open sea for the next 5 days.`;
+        sarL.push(`Very rough seas around ${region} — vessels keep well clear.`);
+        fishL.push(`Avoid deep-sea trips toward ${region} until this clears.`);
       }
       hazardL.push(line);
     }
-    if (!systems.length) hazardL.push('No cyclone is expected to form in the Bay of Bengal or the Arabian Sea in the next few days.');
+    if (!systems.length) hazardL.push('No cyclone expected in the Bay of Bengal or Arabian Sea in the next few days.');
 
     if (env.mhw.level >= 2 && env.mhw.loc)
-      hazardL.push(`The sea surface is unusually warm near ${seaRegion(env.mhw.loc[0], env.mhw.loc[1])} — this can strengthen storms and affect fish.`);
+      hazardL.push(`Sea surface unusually warm near ${seaRegion(env.mhw.loc[0], env.mhw.loc[1])} — can strengthen storms and shift fish.`);
     if (env.bleach.level >= 2)
-      hazardL.push(`Coral reefs near ${env.bleach.worst.name} are under heat stress — dive and tourism operators please take note.`);
+      hazardL.push(`Coral reefs near ${env.bleach.worst.name} under heat stress — note for dive and tourism operators.`);
 
     if (env.seas.monsoon) {
-      sarL.push('Monsoon seas: waves of 2.5–4 m along India\u2019s west coast — lifeguards on alert at beaches; small boats stay in harbour.');
-      fishL.push('West coast (Kerala–Karnataka): rough monsoon seas — small fishing boats should not venture out.');
+      sarL.push('Monsoon waves *2.5–4 m* on India\u2019s west coast — lifeguards alert, small boats stay in harbour.');
+      fishL.push('Kerala–Karnataka coast: rough monsoon seas, small boats should not venture out.');
     }
-    if (!sarL.length) sarL.push('No special search-and-rescue preparations needed right now.');
+    if (!sarL.length) sarL.push('No special preparations needed right now.');
 
     if (env.hab.level >= 3)
-      fishL.push('Possible algal bloom off the Kerala coast — avoid discoloured water and report any fish kills.');
+      fishL.push('Possible algal bloom off Kerala — avoid discoloured water, report fish kills.');
     else if (env.hab.level >= 2 || env.upwelling.level >= 1)
-      fishL.push('Good fishing likely along the cool upwelling zones off Kerala and Somalia.');
+      fishL.push('Good catch likely along the cool upwelling zones off Kerala and Somalia.');
     if (env.omz.level >= 2)
-      fishL.push('In parts of the Arabian Sea, fish may move to shallower water (very low oxygen below ~' + env.omz.topM + ' m) — adjust nets accordingly.');
+      fishL.push(`Arabian Sea: fish may move shallower (low oxygen below *~${env.omz.topM} m*) — adjust nets.`);
     if (!fishL.length || (!systems.length && !env.seas.monsoon && env.hab.level < 2 && env.omz.level < 2))
-      fishL.push('Normal fishing conditions in the Bay of Bengal and the Arabian Sea.');
+      fishL.push('Normal fishing conditions across both basins.');
 
-    const li = a => a.map(t => `• ${t}`).join('\n');
+    // ---- Telegram HTML formatting ----------------------------------------
+    // Telegram only accepts a small HTML subset (b/i/u/s/code/pre/a/blockquote)
+    // and renders every other tag as an error, so each generated sentence is
+    // escaped and sections are wrapped in <blockquote> — that gives a clean
+    // vertical rule per section on both phone and desktop, and unlike ASCII
+    // divider bars it never overflows a narrow screen.
+    // `*emphasis*` markers inside the generated sentences become <b> so key
+    // facts (places, times, surge heights) stand out after escaping.
+    const esc = s => String(s)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/\*([^*]+)\*/g, '<b>$1</b>');
+    const block = lines => `<blockquote>${lines.map(t => esc(t)).join('\n\n')}</blockquote>`;
     const text =
-`🌊 <b>VARUNA LIVE OCEAN REPORT</b>
-<code>${fmtPentad(idx).toUpperCase()} • INDIAN OCEAN</code>
-
-${STATUS[0]} <b>${STATUS[1]}</b>
-━━━━━━━━━━━━━━━━━━
+`${STATUS[0]} <b>${STATUS[1]}</b>
+🌊 <b>VARUNA</b> · Indian Ocean · <i>${fmtPentad(idx)}</i>
 
 ⚠️ <b>HAZARDS</b>
-${li(hazardL)}
-
+${block(hazardL)}
 🛟 <b>SEARCH &amp; RESCUE</b>
-${li(sarL)}
-
+${block(sarL)}
 🎣 <b>FISHING</b>
-${li(fishL)}
-
-━━━━━━━━━━━━━━━━━━
-<i>Live guidance from VARUNA • Next message only when conditions change</i>`;
+${block(fishL)}
+<i>Automatic ocean bulletin — sent only when conditions change.</i>`;
 
     // Dedupe key = pentad + a signature of what the bulletin actually says.
     let h = 0;
@@ -418,18 +419,24 @@ ${li(fishL)}
     // teams would actually receive — independent of the explored timestamp.
     const liveIdx = TIME.nowIndex;
     const liveBulletin = this.buildBulletin(liveIdx);
-    const preview = liveBulletin.text.replace(/<[^>]+>/g, '').replace(/&amp;/g, '&');
+    // Render the message the way Telegram will: keep the tags Telegram itself
+    // renders (b / i / blockquote) so the preview is faithful, and drop
+    // anything else. The bulletin is generated locally and already escaped,
+    // but the whitelist keeps this safe if a place name ever gains markup.
+    const preview = liveBulletin.text.replace(/<(\/?)(b|i|blockquote)>/g, '\u0001$1$2\u0002')
+      .replace(/<[^>]*>/g, '')
+      .replace(/\u0001(\/?)(b|i|blockquote)\u0002/g, '<$1$2>');
     const alreadySent = !!this._sent[liveBulletin.key];
     const exploring = idx !== liveIdx;
 
     body.innerHTML = `
       <div class="hz-timestamp">
         <i class="fa-solid fa-clock"></i>
-        <div><b>${fmtPentad(idx)}</b><span class="hz-phase ph-${phase}">${phase.toUpperCase()}</span>
-        <div class="hz-ts-sub">pentad ${idx + 1}/73 · advisories generated from the real ocean state at this timestamp</div></div>
+        <b>${fmtPentad(idx)}</b>
+        <span class="hz-phase ph-${phase}">${phase.toUpperCase()}</span>
       </div>
 
-      ${sec('fa-tower-broadcast', 'Live advisories', 'regenerated every timeline move')}
+      ${sec('fa-tower-broadcast', 'What to watch', `${adv.filter(a => a.level === 'severe' || a.level === 'warn').length || 'no'} active`)}
       ${adv.map(a => `
         <div class="hz-card lvl-${a.level}">
           <div class="hz-card-head">
@@ -441,27 +448,27 @@ ${li(fishL)}
           <div class="hz-action"><i class="fa-solid fa-bullhorn"></i>${a.action}</div>
         </div>`).join('')}
 
-      ${sec('fa-paper-plane', 'Telegram alert service', `live conditions · ${fmtPentad(liveIdx)}`)}
+      ${sec('fa-paper-plane', 'Telegram alerts', fmtPentad(liveIdx))}
       <div class="hz-card lvl-info" id="tg-card">
         <div id="tg-status-row" class="tg-status"><i class="fa-solid fa-circle-notch fa-spin"></i> Checking bot…</div>
-        ${exploring ? `<div class="tg-pin"><i class="fa-solid fa-thumbtack"></i> You are exploring <b>${fmtPentad(idx)}</b> — alerts stay pinned to <b>today's real conditions (${fmtPentad(liveIdx)})</b> and never follow the timeline.</div>` : ''}
+        ${exploring ? `<div class="tg-pin"><i class="fa-solid fa-thumbtack"></i> Alerts always describe <b>today</b> (${fmtPentad(liveIdx)}), not the date you are exploring.</div>` : ''}
         <div class="tg-controls">
           <button class="tog ${this.auto ? 'on' : ''}" id="tg-auto">
             <span class="tog-swatch" style="--sw:#7fd0a8"></span>
-            <span class="tog-name">Auto-alerts (one daily digest + once per new live warning)</span>
+            <span class="tog-name">Auto-alerts</span>
+            <span class="tog-meta">daily + new warnings</span>
           </button>
-          <button class="mini-btn" id="tg-send"><i class="fa-solid fa-paper-plane"></i> Send today's live bulletin now</button>
+          <button class="mini-btn" id="tg-send"><i class="fa-solid fa-paper-plane"></i> Send now</button>
         </div>
         <div class="tg-meta" id="tg-meta">
-          ${alreadySent ? '<i class="fa-solid fa-check"></i> Today\u2019s live bulletin was already delivered — auto-alerts stay silent until conditions actually change (manual re-send still allowed).' : '<i class="fa-solid fa-shield-halved"></i> Today\u2019s live bulletin has not been sent yet.'}
-          ${this._lastReport ? `<br><i class="fa-solid fa-clock-rotate-left"></i> Last sent: ${this._lastReport.label} · ${new Date(this._lastReport.when).toUTCString().slice(5, 22)} UTC · ${this._lastReport.sent} recipient${this._lastReport.sent === 1 ? '' : 's'}` : ''}
+          ${alreadySent ? '<i class="fa-solid fa-check"></i> Today\u2019s bulletin delivered.' : '<i class="fa-solid fa-shield-halved"></i> Not sent yet today.'}
+          ${this._lastReport ? ` · <i class="fa-solid fa-clock-rotate-left"></i> Last: ${new Date(this._lastReport.when).toUTCString().slice(17, 22)} UTC \u2192 ${this._lastReport.sent} recipient${this._lastReport.sent === 1 ? '' : 's'}` : ''}
         </div>
-        <details class="hz-details"><summary><i class="fa-solid fa-chevron-right hz-chev"></i> Preview the exact live message field teams receive</summary>
-          <pre class="tg-preview">${preview.replace(/&/g, '&amp;').replace(/</g, '&lt;')}</pre>
+        <details class="hz-details"><summary><i class="fa-solid fa-chevron-right hz-chev"></i>Preview the message</summary>
+          <div class="tg-preview">${preview}</div>
         </details>
       </div>
-
-      <div class="note-box"><i class="fa-solid fa-satellite-dish"></i><b>How alerts work:</b> the cards above follow the timeline so you can study any date — but Telegram messages <b>always describe today's live ocean conditions</b>, no matter what you are exploring. Each unique live bulletin is delivered <b>at most once</b>: a persisted ledger blocks repeats, and a background check (every 10 min) sends a new message only when the live situation genuinely changes to warning level or above. To receive alerts, open Telegram, search for the bot and press <b>START</b>.</div>`;
+      <div class="hz-source"><i class="fa-solid fa-shield-halved"></i> Each bulletin sent once \u00b7 no repeats</div>`;
 
     // ---- interactions ----
     document.getElementById('tg-auto').onclick = e => {
@@ -479,7 +486,7 @@ ${li(fishL)}
       const b = this.buildBulletin(TIME.nowIndex);
       await this._send(b.text, [b.key], { silent: false, label: 'manual live bulletin' });
       btn.disabled = false;
-      btn.innerHTML = '<i class="fa-solid fa-paper-plane"></i> Send today\u2019s live bulletin now';
+      btn.innerHTML = '<i class="fa-solid fa-paper-plane"></i> Send now';
       this.renderPanel(true);
     };
 

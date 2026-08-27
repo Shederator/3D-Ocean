@@ -524,7 +524,7 @@ export const Hazard = {
             <canvas class="chart-canvas" id="hz-fc-int"></canvas>
           </div>` : ''}
           <details class="hz-details hz-forecast-details">
-            <summary><i class="fa-solid fa-chevron-right hz-chev"></i>Forecast positions &amp; ocean conditions</summary>
+            <summary><i class="fa-solid fa-chevron-right hz-chev"></i>Track details</summary>
             <table class="hz-fc-table">
               <thead><tr><th>Lead</th><th>Centre</th><th>Intensity</th><th>TCHP</th></tr></thead>
               <tbody>${rows}</tbody>
@@ -545,7 +545,7 @@ export const Hazard = {
     let bt = null, gbt = null, btErr = null;
     try { bt = runBacktest(); gbt = genesisBacktest(); } catch (e) { btErr = String(e); }
     const btHTML = bt ? `
-      <div class="chart-title" style="margin:8px 0 4px">Track &amp; intensity — forecasts replayed from every real analysis, ${bt.storms} storms (${bt.seasons})</div>
+      <div class="chart-title" style="margin:8px 0 4px">Track &amp; intensity <span class="lgd">${bt.storms} storms · ${bt.seasons}</span></div>
       <table class="hz-fc-table">
         <thead><tr><th>Lead</th><th>VARUNA</th><th>Persistence</th><th>IMD MME '23</th><th>Vmax MAE</th></tr></thead>
         <tbody>
@@ -563,23 +563,23 @@ export const Hazard = {
           }).join('')}
         </tbody>
       </table>
-      <div class="hz-bt-note">${bt.points} homogeneous forecasts, leave-one-out steering (a storm's forecast never sees its own track). Green = beats persistence. IMD MME = official RSMC New Delhi 2023 multi-model mean errors, for context. The 3D cone uses these errors.</div>
+      <div class="hz-bt-note">${bt.points} forecasts, leave-one-out. Green = beats persistence. IMD MME = official RSMC 2023 errors.</div>
       ${gbt ? `
-      <div class="chart-title" style="margin:10px 0 4px">Genesis probability — leave-one-year-out over ${gbt.years} (${gbt.events} real formations)</div>
+      <div class="chart-title" style="margin:10px 0 4px">Formation probability <span class="lgd">${gbt.events} real events · ${gbt.years}</span></div>
       <div class="hz-kv-row">
-        <span class="hz-kv"><b>Brier skill</b> ${(gbt.bss * 100).toFixed(0)}% vs climatology</span>
-        <span class="hz-kv"><b>Capture</b> ${(gbt.captureTopQuartile * 100).toFixed(0)}% of formations in top-25% risk pentads</span>
+        <span class="hz-kv"><b>Brier skill</b>${(gbt.bss * 100).toFixed(0)}%</span>
+        <span class="hz-kv"><b>Capture</b>${(gbt.captureTopQuartile * 100).toFixed(0)}%</span>
         ${Object.values(gbt.perBasin).map(b => `<span class="hz-kv"><b>${b.name}</b> BSS ${(b.bss * 100).toFixed(0)}%</span>`).join('')}
       </div>
       <table class="hz-fc-table">
-        <thead><tr><th>Forecast bin</th><th>n</th><th>Mean forecast</th><th>Observed rate</th></tr></thead>
+        <thead><tr><th>Bin</th><th>n</th><th>Forecast</th><th>Observed</th></tr></thead>
         <tbody>${gbt.reliability.map(r => `<tr>
           <td>${r.bin}</td><td>${r.n}</td>
           <td>${(r.forecast * 100).toFixed(1)}%</td>
           <td>${(r.observed * 100).toFixed(1)}%</td>
         </tr>`).join('')}</tbody>
       </table>
-      <div class="hz-bt-note">Reliability: within each forecast-probability bin, the observed formation rate should match the forecast — that is what "calibrated" means. Each cell = one (year, basin, pentad); the scored year is always excluded from its own calibration.</div>` : ''}`
+      <div class="hz-bt-note">Calibrated = observed rate matches the forecast in every bin.</div>` : ''}`
       : `<div class="hz-bt-note">Verification unavailable: ${btErr}</div>`;
 
     body.innerHTML = `
