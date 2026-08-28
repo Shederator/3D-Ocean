@@ -99,7 +99,7 @@ export const Hazard = {
     try {
       const [tr, gn] = await Promise.all([
         fetch('/static/data/samples/ibtracs_ni_real_tracks.json').then(r => r.json()),
-        fetch('/static/data/samples/ibtracs_ni_genesis_1995_2024.json').then(r => r.json())
+        fetch('/static/data/samples/ibtracs_ni_genesis.json').then(r => r.json())
       ]);
       this.storms = initPredict(tr.storms.filter(s => s.track.length > 6), gn);
     } catch { this.storms = initPredict([], null); }

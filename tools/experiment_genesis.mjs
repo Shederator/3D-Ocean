@@ -23,7 +23,7 @@ const { Bathy } = await import(path.join(ROOT, 'public/static/js/bathy.js'));
 await Promise.all([Bathy.load(), om.loadRealData()]);
 const P = await import(path.join(ROOT, 'public/static/js/predict.js'));
 
-const gn = JSON.parse(await readFile(path.join(PUB, 'static/data/samples/ibtracs_ni_genesis_1995_2024.json'), 'utf8'));
+const gn = JSON.parse(await readFile(path.join(PUB, 'static/data/samples/ibtracs_ni_genesis.json'), 'utf8'));
 const tr = JSON.parse(await readFile(path.join(PUB, 'static/data/samples/ibtracs_ni_real_tracks.json'), 'utf8'));
 P.initPredict(tr.storms.filter(s => s.track.length > 6), gn);
 

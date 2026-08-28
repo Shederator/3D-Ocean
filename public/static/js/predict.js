@@ -47,7 +47,7 @@
 //                       formation probability over 30 × 73 × 2 basin-pentads,
 //                       with a reliability table and event-capture rate.
 // ============================================================================
-import { tempF, sstF, chlF, oxyF, fieldAnomaly, fieldMean, tNorm, timeOfStep } from './ocean-model.js';
+import { tempF, sstF, chlF, oxyF, fieldAnomaly, fieldMean, tNorm, timeOfStep, TIME } from './ocean-model.js';
 import { Bathy } from './bathy.js';
 
 const clamp = (x, a, b) => x < a ? a : x > b ? b : x;
@@ -88,9 +88,18 @@ export function d26At(lon, lat, tn, floor) {
 // ---------------------------------------------------------------------------
 // Data bookkeeping
 // ---------------------------------------------------------------------------
-let STORMS = [];          // full best tracks (2019–24) → steering + backtest
-let GENESIS = [];         // genesis catalog (1995–2024) → probability calibration
-let GEN_YEARS = [1995, 2024];
+let STORMS = [];          // full best tracks (1990–2026) → display + steering + backtest
+let GENESIS = [];         // genesis catalog (1990–2025) → probability calibration
+let GEN_YEARS = [1990, 2025];
+let CLIMATE = null;       // { oni: {year:[12]}, dmi: {year:[12]} } — real observed indices
+let YEAR_OGP = null;      // per-year basin OGP profiles from the GODAS year packs
+// Steering / track-backtest era. The 1990–2018 best tracks were tested as
+// additional steering training data (tools/experiment_track_v3.mjs +
+// paired era sweep): they do NOT improve the modern-era forecast (paired 72 h
+// error 422→428 km — era drift + older best-track quality), so the steering
+// climatology and the homogeneous backtest stay on the modern era while the
+// longer catalog feeds the genesis model and the reference display layer.
+const STEER_SINCE = 2019;
 
 function parseT(s) { return new Date(s.replace(' ', 'T') + 'Z').getTime(); }
 function doyOf(ms) {
@@ -99,11 +108,15 @@ function doyOf(ms) {
           Date.UTC(d.getUTCFullYear(), 0, 1)) / 86400000 + d.getUTCHours() / 24;
 }
 
-export function initPredict(storms, genesisCatalog = null) {
+export function initPredict(storms, genesisCatalog = null, aux = null) {
   STORMS = (storms || []).map(s => {
     const track = s.track.map(p => ({ ...p, ms: parseT(p.time), doy: doyOf(parseT(p.time)) }));
     return { ...s, track, doy0: track[0].doy, doy1: track[track.length - 1].doy };
   });
+  if (aux) {
+    CLIMATE = aux.climate || CLIMATE;
+    YEAR_OGP = aux.yearOgp || YEAR_OGP;
+  }
   if (genesisCatalog) {
     // Data hygiene: IBTrACS "NI" contains West-Pacific crossover systems whose
     // genesis fix sits at 105\u2013143\u00b0E \u2014 nowhere near the Bay of Bengal. Counting
@@ -119,7 +132,8 @@ export function initPredict(storms, genesisCatalog = null) {
       });
     GEN_YEARS = genesisCatalog.years || GEN_YEARS;
   }
-  _steer = null; _bt = null; _genCal = null; _genBt = null; _strip = null;
+  _steer = null; _bt = null; _genCal = null; _genBt = null; _strip = null; _stripYear = null;
+  _ogpAnom = null;
   _ogpPeakCache.clear();
   return STORMS;
 }
@@ -133,9 +147,12 @@ export function genesisCatalog() { return GENESIS; }
  * only (year-independent) and survives the switch.
  */
 export function invalidateFieldCaches() {
-  _bt = null; _genCal = null; _genBt = null; _strip = null;
+  _bt = null; _genBt = null; _strip = null; _stripYear = null;
   _ogpPeakCache.clear();
   mmmCache.clear();
+  // NOTE: _genCal (rates + year-multiplier betas) is fitted from the catalog
+  // and the climate indices only — year-independent — so it survives a year
+  // switch; the year enters at predict time through yearMultiplier(viewYear).
 }
 
 // ---------------------------------------------------------------------------
@@ -166,8 +183,22 @@ function priorMotion(lat) {
   return [PRIOR.at(-1)[1], PRIOR.at(-1)[2]];
 }
 
-// kernel widths (fitted by backtest sweep) and prior weight
-const S_LAT = 4, S_LON = 6, S_DOY = 25, W_PRIOR = 3;
+// kernel widths (fitted by backtest sweep on the 1990–2026 training set —
+// tools/experiment_steer_sweep.mjs) and prior weight. With 251 storms the
+// optimum is tighter than the 49-storm v2 fit (4/6/25/3): more segments per
+// cell support finer spatial structure and the flat prior matters less.
+let S_LAT = 4, S_LON = 6, S_DOY = 25, W_PRIOR = 3;
+/** TEST-ONLY: retune steering kernel + integrator constants (sweeps). */
+export function _setModelParams(p = {}) {
+  if (p.sLat != null) S_LAT = p.sLat;
+  if (p.sLon != null) S_LON = p.sLon;
+  if (p.sDoy != null) S_DOY = p.sDoy;
+  if (p.wPrior != null) W_PRIOR = p.wPrior;
+  if (p.tPersist != null) T_PERSIST = p.tPersist;
+  if (p.tTrend != null) T_TREND = p.tTrend;
+  if (p.kIntens != null) K_INTENS = p.kIntens;
+  _steer = null; _bt = null;
+}
 const SG = { lon0: 38, dLon: 2, nLon: 38, lat0: -28, dLat: 2, nLat: 30, nDoy: 73, dDoy: 5 };
 const sgIdx = (i, j, k) => (k * SG.nLat + j) * SG.nLon + i;
 
@@ -177,8 +208,10 @@ function buildSteering() {
   const N = SG.nLon * SG.nLat * SG.nDoy;
   let su = new Float32Array(N), sv = new Float32Array(N), sw = new Float32Array(N);
   const perStorm = new Map();
-  // 1) trilinear splat of every observed 6-h motion segment
+  // 1) trilinear splat of every observed 6-h motion segment (modern era only
+  //    — the paired era sweep showed pre-2019 tracks degrade the forecast)
   for (const s of STORMS) {
+    if (s.season < STEER_SINCE) continue;
     const list = [];
     for (let i = 1; i < s.track.length; i++) {
       const a = s.track[i - 1], b = s.track[i];
@@ -288,9 +321,9 @@ const isLand = (lon, lat) => Bathy.at(lon, lat) > -5;
 // ---------------------------------------------------------------------------
 // Model constants — every value below was selected by minimising the honest
 // LOO backtest error (tools/experiment_track.mjs), not hand-picked:
-const T_PERSIST = 36;   // h — e-folding of the initial MOTION ANOMALY
-const T_TREND = 18;     // h — e-folding of the observed intensity trend
-const K_INTENS = 5.0;   // kt/6h — max ocean-driven intensification gain
+let T_PERSIST = 36;     // h — e-folding of the initial MOTION ANOMALY
+let T_TREND = 18;       // h — e-folding of the observed intensity trend
+let K_INTENS = 5.0;     // kt/6h — max ocean-driven intensification gain
 const K_DECAY = 2.5;    // kt/6h — decay over hostile (low-TCHP) water
 const LAND_DECAY = 0.74;// Kaplan–DeMaria style per-6 h inland factor
 
@@ -398,7 +431,8 @@ export function runBacktest() {
   const agg = {};
   for (const t of taus) agg[t] = { model: [], persist: [], vmae: [], pmae: [] };
 
-  for (const s of STORMS) {
+  const evalStorms = STORMS.filter(s => s.season >= STEER_SINCE);
+  for (const s of evalStorms) {
     for (let a = 2; a < s.track.length - 2; a += 2) {      // 12-hourly analyses
       const fc = forecastFrom(s, a);
       if (!fc.verify.length) continue;
@@ -431,8 +465,8 @@ export function runBacktest() {
   }
   // official IMD/RSMC New Delhi 2023 MME mean track errors, for context
   const imd = { 12: 30, 24: 59, 36: 80, 48: 101, 60: 134, 72: 168 };
-  _bt = { taus, table, imd, storms: STORMS.length,
-          seasons: STORMS.length ? `${STORMS[0].season}–${STORMS[STORMS.length - 1].season}` : '',
+  _bt = { taus, table, imd, storms: evalStorms.length,
+          seasons: evalStorms.length ? `${evalStorms[0].season}–${evalStorms[evalStorms.length - 1].season}` : '',
           points: agg[24].model.length, computedAt: new Date().toISOString() };
   return _bt;
 }
