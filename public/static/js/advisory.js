@@ -311,6 +311,15 @@ ${block(fishL)}
         body: JSON.stringify({ live_report: live })
       });
       this._tgStatus = await r.json();
+      // Persist server-discovered subscribers locally as a compatibility cache.
+      // The authoritative list and dedupe ledger live in D1.
+      if (Array.isArray(this._tgStatus.chats)) {
+        this._knownChats = [...new Set([
+          ...this._knownChats,
+          ...this._tgStatus.chats.map(chat => Number(chat.id)).filter(Number.isFinite)
+        ])];
+        this._persist();
+      }
     } catch { this._tgStatus = { configured: false, chats: [] }; }
     this._tgAt = performance.now();
     return this._tgStatus;
@@ -346,7 +355,11 @@ ${block(fishL)}
     try {
       const r = await fetch('/api/telegram/notify', {
         method: 'POST', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ text, known_chat_ids: this._knownChats })
+        body: JSON.stringify({
+          text,
+          dedupe_key: keys[0],
+          known_chat_ids: this._knownChats
+        })
       });
       res = await r.json();
     } catch (e) { res = { ok: false, error: String(e) }; }
