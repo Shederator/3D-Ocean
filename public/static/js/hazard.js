@@ -552,7 +552,7 @@ export const Hazard = {
             <span class="hz-live-badge" style="--c:${sys.levelInfo.level >= 2 ? '#e0975f' : '#d4bc5c'}">${sys.probPct}%</span>
             <div class="hz-live-title">
               <div class="hz-live-name"><b>Predicted system ${sys.id}</b><span class="hz-analog-pill">5-day forecast</span></div>
-              <small>${sys.basinName} · likely formation near ${fmtLL(sys.seed.lon, sys.seed.lat)}</small>
+              <small>${sys.basinName} · ${fmtLL(sys.seed.lon, sys.seed.lat)}</small>
             </div>
           </div>
           <div class="hz-kv-row hz-kv-primary">
@@ -577,8 +577,8 @@ export const Hazard = {
       sysHTML = `
       <div class="hz-live quiet">
         <i class="fa-solid fa-circle-check"></i>
-        <div><b>No cyclone formation expected</b>
-        <small>Bay of Bengal ${basins.find(b => b.id === 'bob').probPct}% · Arabian Sea ${basins.find(b => b.id === 'as').probPct}%</small></div>
+        <div><b>No formation expected</b>
+        <small>BoB ${basins.find(b => b.id === 'bob').probPct}% · AS ${basins.find(b => b.id === 'as').probPct}%</small></div>
       </div>`;
     }
 
@@ -591,10 +591,8 @@ export const Hazard = {
       const partial = covB.dmi == null || !covB.ogpStaged;
       yrCovHTML = `
       <div class="hz-bt-note" style="margin-top:4px">
-        ${TIME.viewYear} conditioning (${covB.season}): DMI ${f(covB.dmi)} · ONI ${f(covB.oni)} ·
-        OGP anom BoB ${f(covB.ogpAnom, 1, 'σ')} / AS ${f(covA.ogpAnom, 1, 'σ')} →
-        ×${covB.multiplier.toFixed(2)} BoB · ×${covA.multiplier.toFixed(2)} AS
-        · dashed = multi-year climatology${partial ? '<br>⚠ some covariates unpublished for this year — the forecast falls back toward climatology' : ''}
+        DMI ${f(covB.dmi)} · OGP ${f(covB.ogpAnom, 1, 'σ')}/${f(covA.ogpAnom, 1, 'σ')} →
+        ×${covB.multiplier.toFixed(2)} BoB · ×${covA.multiplier.toFixed(2)} AS · dashed = climatology${partial ? ' · ⚠ partial data → near climatology' : ''}
       </div>`;
     } catch { /* provenance is cosmetic */ }
 
@@ -620,7 +618,7 @@ export const Hazard = {
           }).join('')}
         </tbody>
       </table>
-      <div class="hz-bt-note">${bt.points} forecasts, leave-one-out. Green = beats persistence. IMD MME = official RSMC 2023 errors.</div>
+      <div class="hz-bt-note">${bt.points} leave-one-out forecasts · green = beats persistence</div>
       ${gbt ? `
       <div class="chart-title" style="margin:10px 0 4px">Formation probability <span class="lgd">${gbt.events} real events · ${gbt.years}</span></div>
       <div class="hz-kv-row">
@@ -637,7 +635,7 @@ export const Hazard = {
           <td>${(r.observed * 100).toFixed(1)}%</td>
         </tr>`).join('')}</tbody>
       </table>
-      <div class="hz-bt-note">Calibrated = observed rate matches the forecast in every bin.</div>` : ''}`
+      <div class="hz-bt-note">Observed ≈ forecast in each bin = calibrated</div>` : ''}`
       : `<div class="hz-bt-note">Verification unavailable: ${btErr}</div>`;
 
     body.innerHTML = `
@@ -668,7 +666,7 @@ export const Hazard = {
       ${sec('fa-calendar-days', `Formation chance — ${TIME.viewYear}`)}
       <div class="chart-block hz-risk-chart">
         <canvas class="chart-canvas" id="hz-risk-strip" style="cursor:pointer"></canvas>
-        <div class="chart-hint"><i class="fa-solid fa-hand-pointer"></i>Click the chart to inspect another date · ▴ = ${TIME.viewYear} genesis events</div>
+        <div class="chart-hint"><i class="fa-solid fa-hand-pointer"></i>Click to jump · ▴ = ${TIME.viewYear} events</div>
         ${yrCovHTML}
       </div>
 

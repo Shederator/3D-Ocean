@@ -108,7 +108,7 @@ export function buildUI(state, actions) {
             <button data-sec="bob">BoB 88°E</button>
             <button data-sec="as">AS 65°E</button>
           </div>
-          <div class="sp-note">or draw a custom line with the Transect analysis tool below</div>
+          <div class="sp-note">or draw one with the Transect tool</div>
         </div>
       </section>
 
@@ -202,7 +202,7 @@ export function buildUI(state, actions) {
       <button class="tp-btn" id="tl-end" title="Jump to 31 December"><i class="fa-solid fa-forward-step"></i></button>
       <div id="tl-date" title="Pentad shown in the scene">—</div>
       <div id="yr-wrap">
-        <button id="yr-btn" title="Time machine — view any archived year (real GODAS / ESA-CCI / Argo data)" aria-haspopup="listbox" aria-expanded="false">
+        <button id="yr-btn" title="Time machine — pick a year" aria-haspopup="listbox" aria-expanded="false">
           <i class="fa-solid fa-clock-rotate-left"></i>
           <span id="yr-label">${TIME.year}</span>
           <i class="fa-solid fa-chevron-up yr-chev"></i>
@@ -912,10 +912,10 @@ export function activeRange(state, v) {
 }
 
 const ZONES = [
-  [200, 'Epipelagic', 'Sunlit layer — mixed layer, diurnal warming, photosynthesis'],
-  [1000, 'Mesopelagic', 'Thermocline & OMZ core; scattering-layer migrations'],
-  [4000, 'Bathypelagic', 'No light; T ≈ 2–4 °C; slow deep circulation'],
-  [6000, 'Abyssopelagic', 'Abyssal plains; near-freezing bottom water']
+  [200, 'Epipelagic', 'Sunlit mixed layer'],
+  [1000, 'Mesopelagic', 'Thermocline & OMZ core'],
+  [4000, 'Bathypelagic', 'No light · 2–4 °C'],
+  [6000, 'Abyssopelagic', 'Near-freezing abyss']
 ];
 export function refreshDepthUI(UI) {
   const { state } = UI;
@@ -944,7 +944,7 @@ export function refreshTimeUI(UI) {
   // (climatology projection), never presented as observed/analysed data.
   const phase = stepPhase(i);
   const phaseTag = phase === 'outlook'
-    ? '<span class="td-phase outlook" title="Beyond today — climatological seasonal outlook, not observed data">OUTLOOK</span>'
+    ? '<span class="td-phase outlook" title="Beyond today — seasonal outlook">OUTLOOK</span>'
     : phase === 'now'
       ? '<span class="td-phase now" title="The current pentad (today)">NOW</span>'
       : '';
@@ -953,7 +953,7 @@ export function refreshTimeUI(UI) {
   tl.innerHTML = `${range}${phaseTag}`;
   tl.title = `${seasonOfStep(i)} · pentad ${i + 1}/${TIME.steps} · day ${dayOfYear(i)} · ` +
     (phase === 'outlook'
-      ? 'climatological outlook — this pentad is after today; fields are the WOA/GODAS/MODIS seasonal expectation'
+      ? 'seasonal outlook — pentad is after today'
       : phase === 'now' ? 'current pentad — latest analysis'
       : 'climatological analysis of the elapsed year');
 
@@ -1039,9 +1039,9 @@ export function renderInspector(UI, inst) {
     const pbNote = seriesHit
       ? `<div class="note-box"><i class="fa-solid fa-clock-rotate-left"></i>${seriesHit.note}</div>`
       : pb && pb.held === 'future'
-        ? `<div class="note-box"><i class="fa-solid fa-anchor"></i>The playback date is in the future (seasonal outlook) — platform positions cannot be known ahead of time, so the marker holds at its newest real GPS fix (${fmtDateY(pb.time)}). Nothing is predicted or invented.</div>`
+        ? `<div class="note-box"><i class="fa-solid fa-anchor"></i>Future date — marker holds at last real fix (${fmtDateY(pb.time)}).</div>`
       : pb && (pb.held === 'pre' || pb.held === 'post')
-        ? `<div class="note-box"><i class="fa-solid fa-anchor"></i>Playback date is outside this platform's real observed window — marker holds at its ${pb.held === 'pre' ? 'first' : 'last'} real GPS fix (${fmtDateY(pb.time)}). Nothing is extrapolated.</div>`
+        ? `<div class="note-box"><i class="fa-solid fa-anchor"></i>Outside observed window — marker holds at ${pb.held === 'pre' ? 'first' : 'last'} real fix (${fmtDateY(pb.time)}).</div>`
         : pb && !pb.held
           ? `<div class="note-box good"><i class="fa-solid fa-route"></i>Position replayed from real GPS fixes${inst.kind === 'argo' ? ` (cycle ${pb.cycle ?? inst.cycle})` : ''} — drift under the timeline cursor is the platform's genuine movement.</div>`
           : '';

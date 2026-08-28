@@ -125,11 +125,11 @@ export const Advisory = {
              : sys.levelInfo.level >= 2 ? 'warn' : 'watch',
         icon: 'fa-hurricane',
         title: `${sys.basinName} — formation probability ${sys.probPct}% (${sys.levelInfo.word})`,
-        body: `Engine seeds a system at <b>${fmtLL(sys.seed.lon, sys.seed.lat)}</b> where genesis potential peaks (OGP ${sys.seed.ogp}, SST ${sys.seed.sst} °C, TCHP ${sys.seed.tchp} kJ/cm²). If it forms, the model track reaches <b>${pkCat.abbr} · ${Math.round(sys.peak.wind_kt)} kt at +${sys.peak.tau_h} h</b>${s ? `, landfall near <b>${fmtLL(s.landfall.lon, s.landfall.lat)}</b> at +${s.landfall.tau_h} h with <b>~${s.surgeM} m surge</b> and ${s.seasM} m seas` : ', no landfall inside +120 h'}. Probability calibrated on 30 yr of real formations; cone sized from backtested track errors.`,
+        body: `Seed <b>${fmtLL(sys.seed.lon, sys.seed.lat)}</b> · OGP ${sys.seed.ogp} · SST ${sys.seed.sst} °C. Peak <b>${pkCat.abbr} · ${Math.round(sys.peak.wind_kt)} kt at +${sys.peak.tau_h} h</b>${s ? ` → landfall <b>${fmtLL(s.landfall.lon, s.landfall.lat)}</b> +${s.landfall.tau_h} h · <b>~${s.surgeM} m surge</b>` : ' · no landfall < +120 h'}.`,
         action: s && s.surgeM >= 2
-          ? `Pre-position response near ${fmtLL(s.landfall.lon, s.landfall.lat)}; fishing fleet advised back to port if the system consolidates.`
-          : sys.levelInfo.level >= 2 ? 'Genesis watch: monitor scatterometer passes and convective organisation.'
-          : 'Routine monitoring of the flagged formation zone.'
+          ? `Pre-position near ${fmtLL(s.landfall.lon, s.landfall.lat)}; fleet to port if it consolidates.`
+          : sys.levelInfo.level >= 2 ? 'Genesis watch: monitor scatterometer + convection.'
+          : 'Routine monitoring.'
       });
     }
     if (!systems.length) {
@@ -139,7 +139,7 @@ export const Advisory = {
         kind: 'cyclone-clear',
         level: 'info', icon: 'fa-hurricane',
         title: `No cyclogenesis expected — formation probability ${Math.round(hi.prob * 100)}% (${hi.word})`,
-        body: `The calibrated formation probability is below the alert threshold in both basins at this pentad (Bay of Bengal ${bs.find(b => b.id === 'bob').probPct}%, Arabian Sea ${bs.find(b => b.id === 'as').probPct}%). The ocean state ${hi.peak > 0.3 ? 'could support development if atmospheric triggers appear' : 'does not favour development'}.`,
+        body: `Below alert threshold in both basins — BoB <b>${bs.find(b => b.id === 'bob').probPct}%</b> · Arabian Sea <b>${bs.find(b => b.id === 'as').probPct}%</b>.`,
         action: 'Routine monitoring.'
       });
     }
@@ -151,9 +151,9 @@ export const Advisory = {
       icon: 'fa-temperature-arrow-up',
       title: `Marine heatwave screening — ${env.mhw.pct}% of domain > +1 °C`,
       body: env.mhw.loc
-        ? `Strongest surface warm anomaly <b>+${env.mhw.max.toFixed(1)} °C</b> near <b>${fmtLL(env.mhw.loc[0], env.mhw.loc[1])}</b> (departure from the WOA23 annual mean at this pentad). ${env.mhw.max > 2 ? 'Category-II MHW conditions likely.' : 'Moderate anomaly range.'}`
-        : 'No significant warm anomalies at this timestamp.',
-      action: env.mhw.level >= 3 ? 'Issue MHW alert; fisheries and aquaculture advisories.' : 'No action required.'
+        ? `Peak anomaly <b>+${env.mhw.max.toFixed(1)} °C</b> near <b>${fmtLL(env.mhw.loc[0], env.mhw.loc[1])}</b>.${env.mhw.max > 2 ? ' Category-II likely.' : ''}`
+        : 'No significant warm anomalies.',
+      action: env.mhw.level >= 3 ? 'Issue MHW alert; fisheries advisories.' : 'No action required.'
     });
 
     // 3 · coral bleaching thermal stress
@@ -163,8 +163,8 @@ export const Advisory = {
         kind: 'bleach', env,
         level: w.hotspot > 1 ? 'warn' : 'watch', icon: 'fa-disease',
         title: `Coral thermal stress — HotSpot +${w.hotspot.toFixed(1)} °C at ${w.name}`,
-        body: `SST at <b>${w.name}</b> is ${w.hotspot > 0 ? 'above' : 'near'} the maximum monthly mean (NOAA HotSpot methodology). ${env.bleach.reefs.map(r => `${r.name}: ${r.hotspot >= 0 ? '+' : ''}${r.hotspot.toFixed(1)} °C`).join(' · ')}.`,
-        action: w.hotspot > 1 ? 'Bleaching Alert: reef monitoring dives; restrict reef tourism stressors.' : 'Bleaching Watch for the listed reef systems.'
+        body: `${env.bleach.reefs.map(r => `${r.name} <b>${r.hotspot >= 0 ? '+' : ''}${r.hotspot.toFixed(1)} °C</b>`).join(' · ')}.`,
+        action: w.hotspot > 1 ? 'Bleaching Alert: monitoring dives.' : 'Bleaching Watch.'
       });
     }
 
@@ -176,8 +176,8 @@ export const Advisory = {
         title: env.hab.level >= 2
           ? `Bloom conditions — Kerala shelf chlorophyll ${env.hab.ratio.toFixed(1)}× annual mean`
           : 'Active upwelling — Somali & west-coast PFZ favourable',
-        body: `Coastal SST depression <b>${env.upwelling.strength.toFixed(1)} °C</b> vs the open ocean; Kerala-shelf chlorophyll <b>${env.hab.chl.toFixed(2)} mg/m³</b> (${env.hab.ratio.toFixed(1)}× its annual mean). ${env.hab.level >= 3 ? 'Dense-bloom conditions — harmful-algal-bloom risk if dominated by <i>Noctiluca/Trichodesmium</i>.' : 'Productive potential fishing zones along the upwelling fronts.'}`,
-        action: env.hab.level >= 3 ? 'HAB watch: water sampling; advise aquaculture cages.' : 'PFZ advisories updated.'
+        body: `Upwelling <b>${env.upwelling.strength.toFixed(1)} °C</b> · Kerala-shelf chl <b>${env.hab.chl.toFixed(2)} mg/m³</b> (${env.hab.ratio.toFixed(1)}×).${env.hab.level >= 3 ? ' HAB risk.' : ''}`,
+        action: env.hab.level >= 3 ? 'HAB watch: water sampling.' : 'PFZ advisories updated.'
       });
     }
 
@@ -187,8 +187,8 @@ export const Advisory = {
         kind: 'omz', env,
         level: env.omz.level >= 3 ? 'watch' : 'info', icon: 'fa-lungs',
         title: `Arabian Sea OMZ — hypoxic layer top at ~${env.omz.topM} m`,
-        body: `Dissolved O₂ falls below 20 µmol/kg at <b>~${env.omz.topM} m</b> in the OMZ core (real WOA23 O₂ at this pentad; O₂ at 150 m = ${env.omz.o2_150} µmol/kg). Shoaling compresses pelagic habitat toward the surface.`,
-        action: 'Demersal fishery advisories; flag hypoxia risk for bottom-set gear.'
+        body: `O₂ < 20 µmol/kg from <b>~${env.omz.topM} m</b> · at 150 m: ${env.omz.o2_150} µmol/kg.`,
+        action: 'Flag hypoxia risk for bottom-set gear.'
       });
     }
 
@@ -198,8 +198,8 @@ export const Advisory = {
         kind: 'seas', env,
         level: 'watch', icon: 'fa-water',
         title: 'SW-monsoon swell — rough seas, west coast of India',
-        body: 'Persistent monsoon winds over the western Arabian Sea drive <b>2.5–4 m significant wave heights</b> toward the Kerala–Karnataka coast. Swell-surge (kallakkadal-type) episodes possible.',
-        action: 'Small craft warned; beach advisories in effect for the SW coast.'
+        body: '<b>2.5–4 m seas</b> toward the Kerala–Karnataka coast; swell-surge episodes possible.',
+        action: 'Small craft warned; SW-coast beach advisories.'
       });
     }
 
@@ -456,7 +456,7 @@ ${block(fishL)}
       ${sec('fa-paper-plane', 'Telegram alerts', liveView ? fmtPentad(liveIdx) : 'archive view')}
       ${liveView ? `<div class="hz-card lvl-info" id="tg-card">
         <div id="tg-status-row" class="tg-status"><i class="fa-solid fa-circle-notch fa-spin"></i> Checking bot…</div>
-        ${exploring ? `<div class="tg-pin"><i class="fa-solid fa-thumbtack"></i> Alerts always describe <b>today</b> (${fmtPentad(liveIdx)}), not the date you are exploring.</div>` : ''}
+        ${exploring ? `<div class="tg-pin"><i class="fa-solid fa-thumbtack"></i> Alerts describe <b>today</b> (${fmtPentad(liveIdx)}).</div>` : ''}
         <div class="tg-controls">
           <button class="tog ${this.auto ? 'on' : ''}" id="tg-auto">
             <span class="tog-swatch" style="--sw:#7fd0a8"></span>
@@ -473,7 +473,7 @@ ${block(fishL)}
           <div class="tg-preview">${preview}</div>
         </details>
       </div>` : `<div class="hz-card lvl-info" id="tg-card">
-        <div class="tg-pin"><i class="fa-solid fa-box-archive"></i> Viewing the <b>${TIME.viewYear}</b> archive — these advisories replay that year's real ocean state, not live conditions. Telegram alerts stay pinned to the current year and are paused while browsing history.</div>
+        <div class="tg-pin"><i class="fa-solid fa-box-archive"></i> <b>${TIME.viewYear}</b> archive replay — Telegram alerts paused.</div>
       </div>`}
       <div class="hz-source"><i class="fa-solid fa-shield-halved"></i> Each bulletin sent once \u00b7 no repeats</div>`;
 

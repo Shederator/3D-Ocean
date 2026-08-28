@@ -135,7 +135,7 @@ const actions = {
     const isOutlookNow = isCurrentYearView() && state.timeIdx > TIME.nowIndex;
     if (isOutlookNow && !wasOutlook && !state._outlookToastShown) {
       state._outlookToastShown = true;
-      toast('Seasonal OUTLOOK — fields show the real WOA/GODAS/MODIS monthly climatology for these dates; platforms hold at their newest real fix (future positions are unknowable)', 'fa-cloud-sun');
+      toast('OUTLOOK — seasonal climatology beyond today; platforms hold last real fix', 'fa-cloud-sun');
     }
     if (state.mode === 'iso') state.isoDirty = true;
     refreshTimeUI(UI);
@@ -432,7 +432,7 @@ async function liveSync() {
     }
     actions.refreshCounts();
     refreshStats(UI);
-    toast(`Fleet synced with live GDAC feed — ${Fleet.argo.length} Argo · ${Fleet.gliders.length} gliders · ${Fleet.moorings.length} RAMA · ${Fleet.ctd.length} CTD`, 'fa-satellite-dish');
+    toast(`Live GDAC sync — ${Fleet.argo.length} Argo · ${Fleet.gliders.length} gliders · ${Fleet.moorings.length} RAMA`, 'fa-satellite-dish');
     // floats that arrived via the slim live index have no profile / movement
     // history yet — hydrate them in the background so NO float ever sits in
     // the scene without full data (the user should never see a bare marker)
@@ -626,7 +626,7 @@ async function boot() {
     setTimeout(() => {
       document.getElementById('boot-screen').classList.add('hidden');
       document.getElementById('app').removeAttribute('aria-hidden');
-      toast('Press play to run the annual monsoon cycle · G for the guided tour', 'fa-water');
+      toast('Space = play · G = tour', 'fa-water');
     }, 450);
 
     // background live sync — never blocks first paint; refresh every 15 min
@@ -657,7 +657,7 @@ async function boot() {
           refreshStats(UI);
         }
         if (!fleet.obsMissing && Fleet.all.length)
-          toast(`${y} observation archive complete — ${Fleet.argo.length} Argo · ${Fleet.moorings.length} RAMA · ${Fleet.ctd.length} CTD on the map`, 'fa-satellite-dish');
+          toast(`${y} archive loaded — ${Fleet.argo.length} Argo · ${Fleet.moorings.length} RAMA · ${Fleet.ctd.length} CTD`, 'fa-satellite-dish');
       } catch { /* still staging — try again next tick */ }
     }, 45 * 1000);
 
