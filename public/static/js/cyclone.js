@@ -1,180 +1,227 @@
 // ============================================================================
-// VARUNA — 3D tropical-cyclone renderer
+// VARUNA — 3D tropical-cyclone renderer  (GPU procedural storm)
 //
-// Replaces the old flat rotating spiral sprite with an actual volumetric storm
-// built the way a cyclone is actually structured, so it reads as a real system
-// from any camera angle:
+// Full rewrite: the old storm was a stack of translucent sprite planes whose
+// canvas textures moiréd against each other and read as a flat smudge from
+// most angles. This version renders the storm the way a satellite loop looks:
 //
-//   · outflow cirrus      — wide, faint, highest layer, slowest rotation
-//   · CDO dome            — central dense overcast bulging over the core
-//   · eyewall funnel      — a lathed wall that FLARES outward with height
-//                           (the observed "stadium effect"), fastest rotation
-//   · spiral rain bands   — several stacked band layers at different heights,
-//                           scales and rates; the parallax between them is what
-//                           sells the depth
-//   · inflow layer        — dark, low, wide feeder bands under the shield
-//   · vortex streaks      — points on differential rotation (inner air laps the
-//                           outer air), the strongest realism cue in motion
-//   · wind-radii rings    — RSMC-style R34/R50/R64 gale/storm/hurricane radii
-//                           drawn on the sea surface with radius callouts
+//   · ONE domed polar mesh whose fragment shader computes the whole cloud
+//     field procedurally — FBM cloud texture sheared into logarithmic spiral
+//     rain bands by DIFFERENTIAL rotation (inner air laps outer air, the
+//     defining motion cue of a real cyclone), a clear eye, a bright eyewall
+//     ring, and sun-shaded cloud tops (screen-space gradient lighting).
+//   · The dome geometry itself dips into the eye (stadium effect) and bulges
+//     over the CDO, so the silhouette is right from any camera angle.
+//   · A high thin cirrus canopy (same shader, different uniforms) rotates
+//     slower above the shield — the parallax between the two sells depth.
+//   · A soft sea-surface shadow grounds the storm over any colormap.
+//   · RSMC wind-radii rings (R34/R50/R64) + pulsing eyewall glow annulus.
 //
-// Everything is driven by max sustained wind (kt) so a Depression looks like a
-// sloppy swirl and a Super Cyclonic Storm looks like a tight, deep, clear-eyed
-// monster. Geometry and textures are module-cached and shared between storms.
+// Intensity (max sustained wind, kt) drives everything: a Depression is a
+// loose ragged swirl with no eye; a Super Cyclonic Storm is a tight, deep,
+// clear-eyed buzzsaw. Geometry and textures are cached & shared.
+//
+// Public API is unchanged:  makeCyclone({windKt, lat, color, detail, scale})
+//   → THREE.Group with userData.{metrics, tick(elapsed)}.
 // ============================================================================
 import * as THREE from 'three';
 
 // ---------------------------------------------------------------------------
-// Procedural cloud textures (generated once, shared by every storm)
+// Shared geometry — unit polar disc (uv.x = radius 0..1, uv.y = angle 0..1),
+// displaced vertically in the vertex shader. One geometry serves every storm.
 // ---------------------------------------------------------------------------
-const _tex = {};
-
-/** value noise-ish soft blob stamp used to fake turbulent cloud texture */
-function stamp(ctx, x, y, r, a, warm) {
-  const g = ctx.createRadialGradient(x, y, 0, x, y, r);
-  const c = warm ? '255,246,236' : '255,255,255';
-  g.addColorStop(0, `rgba(${c},${a})`);
-  g.addColorStop(0.55, `rgba(${c},${a * 0.42})`);
-  g.addColorStop(1, `rgba(${c},0)`);
-  ctx.fillStyle = g;
-  ctx.beginPath();
-  ctx.arc(x, y, r, 0, 7);
-  ctx.fill();
-}
-
-/**
- * Spiral rain-band layer.
- *   arms       — number of principal bands (weak storms are messier: more arms)
- *   tight      — logarithmic-spiral tightness (intense storms wrap tighter)
- *   eye        — clear radius fraction at the centre
- *   seed       — decorrelates the stacked layers so they don't moiré
- */
-function bandTexture(key, { arms, tight, eye, seed, warm = false }) {
-  if (_tex[key]) return _tex[key];
-  const S = 512, H = S / 2;
-  const c = document.createElement('canvas');
-  c.width = c.height = S;
-  const ctx = c.getContext('2d');
-  ctx.translate(H, H);
-
-  // deterministic PRNG so the storm looks identical between reloads
-  let s = seed * 9301 + 49297;
-  const rnd = () => ((s = (s * 9301 + 49297) % 233280) / 233280);
-
-  for (let arm = 0; arm < arms; arm++) {
-    const phase = (arm / arms) * Math.PI * 2 + seed * 0.7;
-    // walk out along a logarithmic spiral, stamping cloud puffs
-    for (let t = 0; t < 3.0; t += 0.012) {
-      const r = (eye + 0.06) * H * Math.exp(t * tight);
-      if (r > H * 0.99) break;
-      const a = phase + t * 2.5;
-      const jx = (rnd() - 0.5) * H * 0.06;
-      const jy = (rnd() - 0.5) * H * 0.06;
-      const x = Math.cos(a) * r + jx;
-      const y = Math.sin(a) * r + jy;
-      const rr = H * (0.045 + 0.085 * (r / H)) * (0.7 + rnd() * 0.6);
-      // bands thin out toward the periphery
-      const fade = 1 - Math.pow(r / H, 1.7);
-      stamp(ctx, x, y, rr, 0.30 * fade + 0.05, warm);
+let _geo = null;
+function stormGeo() {
+  if (_geo) return _geo;
+  const RINGS = 48, SEC = 108;
+  const pos = [], uv = [], idx = [];
+  for (let j = 0; j <= RINGS; j++) {
+    // denser rings near the core where the eyewall needs resolution
+    const r = Math.pow(j / RINGS, 1.35);
+    for (let i = 0; i <= SEC; i++) {
+      const a = (i / SEC) * Math.PI * 2;
+      pos.push(Math.cos(a) * r, 0, Math.sin(a) * r);
+      uv.push(r, i / SEC);
     }
   }
-  // inner eyewall cloud ring — brightest, most compact structure
-  for (let i = 0; i < 220; i++) {
-    const a = rnd() * Math.PI * 2;
-    const r = H * eye * (1.05 + rnd() * 0.42);
-    stamp(ctx, Math.cos(a) * r, Math.sin(a) * r, H * (0.05 + rnd() * 0.05), 0.34, warm);
+  const W = SEC + 1;
+  for (let j = 0; j < RINGS; j++) for (let i = 0; i < SEC; i++) {
+    const a = j * W + i, b = a + 1, c = a + W, d = c + 1;
+    idx.push(a, c, b, b, c, d);
   }
-  // punch the eye clear so the sea/colormap shows through the centre
-  ctx.globalCompositeOperation = 'destination-out';
-  const hole = ctx.createRadialGradient(0, 0, 0, 0, 0, H * eye * 1.02);
-  hole.addColorStop(0, 'rgba(0,0,0,1)');
-  hole.addColorStop(0.72, 'rgba(0,0,0,0.95)');
-  hole.addColorStop(1, 'rgba(0,0,0,0)');
-  ctx.fillStyle = hole;
-  ctx.beginPath(); ctx.arc(0, 0, H * eye * 1.02, 0, 7); ctx.fill();
-  // and feather the outer rim so the layer has no hard square edge
-  ctx.beginPath();
-  ctx.rect(-H, -H, S, S);
-  ctx.arc(0, 0, H * 0.985, 0, 7);
-  ctx.fill('evenodd');
-  ctx.globalCompositeOperation = 'source-over';
-
-  const t = new THREE.CanvasTexture(c);
-  t.anisotropy = 8;
-  _tex[key] = t;
-  return t;
+  _geo = new THREE.BufferGeometry();
+  _geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  _geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  _geo.setIndex(idx);
+  return _geo;
 }
 
-/** vertical gradient for the eyewall funnel wall */
-function wallTexture() {
-  if (_tex.wall) return _tex.wall;
-  const c = document.createElement('canvas');
-  c.width = 8; c.height = 128;
-  const ctx = c.getContext('2d');
-  const g = ctx.createLinearGradient(0, 128, 0, 0);
-  g.addColorStop(0.00, 'rgba(150,170,190,0.00)');   // sea level: fades out
-  g.addColorStop(0.18, 'rgba(214,226,238,0.42)');
-  g.addColorStop(0.55, 'rgba(244,248,252,0.72)');
-  g.addColorStop(0.88, 'rgba(255,255,255,0.55)');
-  g.addColorStop(1.00, 'rgba(255,255,255,0.00)');   // tropopause: fades out
-  ctx.fillStyle = g;
-  ctx.fillRect(0, 0, 8, 128);
-  const t = new THREE.CanvasTexture(c);
-  t.wrapS = THREE.RepeatWrapping;
-  _tex.wall = t;
-  return t;
+// ---------------------------------------------------------------------------
+// Storm shader — all cloud structure is procedural; no textures.
+// ---------------------------------------------------------------------------
+const VERT = /* glsl */`
+  uniform float uEye;     // clear-eye radius (fraction of shield radius)
+  uniform float uH;       // shield depth in world units (mesh is scaled R,1,R)
+  uniform float uFlat;    // 1 = flat canopy layer (no dome relief)
+  varying vec2 vUv;
+  varying float vH;
+  void main() {
+    vUv = uv;
+    float r = uv.x;
+    // dome profile: dips into the eye, peaks just outside the eyewall,
+    // relaxes toward the rim — the "stadium" silhouette
+    float wall   = smoothstep(uEye * 0.45, uEye * 1.7, r);
+    float shield = 1.0 - 0.62 * pow(r, 1.5);
+    float dome   = 0.22 * exp(-pow((r - uEye * 2.2) / 0.42, 2.0));
+    float h = uH * (0.10 + 0.90 * wall) * shield + uH * dome;
+    h = mix(h, uH, uFlat);
+    vH = h;
+    vec3 p = position;
+    p.y = h;
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
+  }
+`;
+
+const FRAG = /* glsl */`
+  precision highp float;
+  uniform float uTime;
+  uniform float uEye;      // eye radius fraction
+  uniform float uTight;    // log-spiral tightness (smaller = tighter wrap)
+  uniform float uArms;     // number of principal rain bands
+  uniform float uSpin;     // +1 NH (CCW from above), -1 SH
+  uniform float uDens;     // overall cloud density  (organisation)
+  uniform float uOpac;     // layer opacity
+  uniform float uRagged;   // 1 = weak disorganised storm, 0 = tight monster
+  uniform vec3  uTint;     // category colour, tints the core
+  varying vec2 vUv;
+  varying float vH;
+
+  #define TAU 6.28318530718
+
+  // -- value noise + fbm ----------------------------------------------------
+  float hash(vec2 p) {
+    p = fract(p * vec2(234.34, 435.345));
+    p += dot(p, p + 34.23);
+    return fract(p.x * p.y);
+  }
+  float noise(vec2 p) {
+    vec2 i = floor(p), f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    return mix(mix(hash(i), hash(i + vec2(1, 0)), u.x),
+               mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), u.x), u.y);
+  }
+  float fbm(vec2 p) {
+    float v = 0.0, a = 0.55;
+    mat2 m = mat2(1.6, 1.2, -1.2, 1.6);
+    for (int i = 0; i < 5; i++) { v += a * noise(p); p = m * p; a *= 0.5; }
+    return v;
+  }
+
+  // cloud density at polar point (r, ang) — shared by colour + lighting taps
+  float cloud(float r, float sa, vec2 jitter) {
+    vec2 q = vec2(cos(sa), sin(sa)) * (r * 3.1) + jitter;
+    float n  = fbm(q + vec2(7.31, 2.17));
+    float n2 = fbm(q * 2.6 - vec2(3.7, 9.2) + uTime * 0.015);
+    float band = 0.5 + 0.5 * sin(sa * uArms - r * 4.0);
+    band = pow(band, mix(2.4, 1.1, uRagged));            // crisp bands when organised
+    float d = n * 0.85 + n2 * 0.38 + band * mix(0.62, 0.30, uRagged) - 0.50;
+    return d;
+  }
+
+  void main() {
+    float r = vUv.x;
+    float ang = vUv.y * TAU;
+
+    // Differential rotation (inner air laps outer air) with BOUNDED winding:
+    // two staggered phase samples cross-faded (flow-map trick), so the cloud
+    // texture rotates forever without ever shearing itself into mush.
+    float omega = 0.55 / (0.18 + r);            // rad/s, faster toward the core
+    float base  = ang + log(max(r, 0.02)) / uTight;   // static log-spiral shear
+    float P = 9.0;                               // seconds per crossfade cycle
+    float f0 = fract(uTime / P), f1 = fract(uTime / P + 0.5);
+    float w  = abs(f0 * 2.0 - 1.0);              // 0 → sample A crisp, 1 → sample B crisp
+    float saA = base - uSpin * omega * (f0 - 0.5) * P;
+    float saB = base - uSpin * omega * (f1 - 0.5) * P;
+    float d  = mix(cloud(r, saA, vec2(0.0)), cloud(r, saB, vec2(0.0)), w);
+    float sa = mix(saA, saB, w);                 // for the lighting tap
+
+    // eye + eyewall
+    float eyeMask  = smoothstep(uEye * 0.40, uEye * 1.08, r);
+    float wallGlow = exp(-pow((r - uEye * 1.28) / (uEye * 0.52 + 0.015), 2.0));
+    wallGlow *= (1.0 - uRagged * 0.85);                  // weak storms: no eyewall
+
+    float dens = (d * uDens + 0.30) * eyeMask + wallGlow * 1.2;
+
+    // outer rim: ragged noisy edge, not a hard circle
+    float rimNoise = fbm(vec2(cos(ang), sin(ang)) * 2.8 + 11.0) * 0.22;
+    float rim = smoothstep(1.0, 0.60 + rimNoise, r);
+    float alpha = clamp(dens * 1.35, 0.0, 1.0) * rim * uOpac;
+    if (alpha < 0.012) discard;
+
+    // sun-shaded cloud tops: finite-difference of the cloud field ≈ normal
+    float dL = mix(cloud(r, saA, vec2(0.09, 0.05)), cloud(r, saB, vec2(0.09, 0.05)), w);
+    float lit = clamp(0.62 + (d - dL) * 7.0, 0.22, 1.35);
+    // height cue: high CDO tops brighter, low feeder bands darker
+    lit *= 0.80 + 0.42 * clamp(vH * 2.2, 0.0, 1.0);
+
+    vec3 shadowCol = vec3(0.30, 0.37, 0.50);
+    vec3 litCol    = vec3(1.00, 0.99, 0.965);
+    vec3 col = mix(shadowCol, litCol, clamp(lit, 0.0, 1.0));
+    col = mix(col, vec3(1.0), wallGlow * 0.7);           // blazing eyewall ring
+    col = mix(col, uTint, wallGlow * 0.20 + (1.0 - eyeMask) * 0.10);
+
+    gl_FragColor = vec4(col, alpha);
+  }
+`;
+
+function stormMaterial(u) {
+  return new THREE.ShaderMaterial({
+    vertexShader: VERT, fragmentShader: FRAG,
+    transparent: true, depthWrite: false, side: THREE.DoubleSide,
+    uniforms: {
+      uTime:   { value: 0 },
+      uEye:    { value: u.eye },
+      uH:      { value: u.H },
+      uFlat:   { value: u.flat || 0 },
+      uTight:  { value: u.tight },
+      uArms:   { value: u.arms },
+      uSpin:   { value: u.spin },
+      uDens:   { value: u.dens },
+      uOpac:   { value: u.opac },
+      uRagged: { value: u.ragged },
+      uTint:   { value: new THREE.Color(u.tint) }
+    }
+  });
 }
 
-/**
- * Annulus (ring) glow — used for the eyewall.
- *
- * A filled radial gradient here was the bug that turned the storm into a white
- * blob: it put maximum brightness exactly where the eye must be CLEAR. A real
- * cyclone's brightest cloud is the eyewall ring, with a dark hole inside it.
- */
-function ringGlowTexture() {
-  if (_tex.ring) return _tex.ring;
-  const S = 128, H = S / 2;
-  const c = document.createElement('canvas');
+// ---------------------------------------------------------------------------
+// Cached helper textures (shadow disc, eyewall glow annulus)
+// ---------------------------------------------------------------------------
+const _tex = {};
+function radialTex(key, stops) {
+  if (_tex[key]) return _tex[key];
+  const S = 128, c = document.createElement('canvas');
   c.width = c.height = S;
   const ctx = c.getContext('2d');
-  const g = ctx.createRadialGradient(H, H, 0, H, H, H);
-  g.addColorStop(0.00, 'rgba(255,255,255,0)');     // clear eye
-  g.addColorStop(0.42, 'rgba(255,255,255,0)');
-  g.addColorStop(0.62, 'rgba(255,255,255,0.95)');  // eyewall ring
-  g.addColorStop(0.78, 'rgba(255,255,255,0.35)');
-  g.addColorStop(1.00, 'rgba(255,255,255,0)');
+  const g = ctx.createRadialGradient(S / 2, S / 2, 0, S / 2, S / 2, S / 2);
+  for (const [o, col] of stops) g.addColorStop(o, col);
   ctx.fillStyle = g;
   ctx.fillRect(0, 0, S, S);
   const t = new THREE.CanvasTexture(c);
-  _tex.ring = t;
+  _tex[key] = t;
   return t;
 }
+const shadowTex = () => radialTex('shadow', [
+  [0, 'rgba(4,10,18,0.85)'], [0.55, 'rgba(4,10,18,0.55)'], [1, 'rgba(4,10,18,0)']
+]);
+const ringGlowTex = () => radialTex('ring', [
+  [0, 'rgba(255,255,255,0)'], [0.42, 'rgba(255,255,255,0)'],
+  [0.62, 'rgba(255,255,255,0.95)'], [0.78, 'rgba(255,255,255,0.35)'], [1, 'rgba(255,255,255,0)']
+]);
 
-/** soft radial disc used for the vortex streak points */
-function dotTexture() {
-  if (_tex.dot) return _tex.dot;
-  const c = document.createElement('canvas');
-  c.width = c.height = 32;
-  const ctx = c.getContext('2d');
-  const g = ctx.createRadialGradient(16, 16, 0, 16, 16, 16);
-  g.addColorStop(0, 'rgba(255,255,255,1)');
-  g.addColorStop(0.4, 'rgba(255,252,246,0.55)');
-  g.addColorStop(1, 'rgba(255,250,240,0)');
-  ctx.fillStyle = g;
-  ctx.fillRect(0, 0, 32, 32);
-  const t = new THREE.CanvasTexture(c);
-  _tex.dot = t;
-  return t;
-}
-
-// shared unit geometry for every band layer
 let _plane = null;
 function planeGeo() {
-  if (!_plane) {
-    _plane = new THREE.PlaneGeometry(2, 2, 1, 1);
-    _plane.rotateX(-Math.PI / 2);                  // lie flat on the sea
-  }
+  if (!_plane) { _plane = new THREE.PlaneGeometry(2, 2, 1, 1); _plane.rotateX(-Math.PI / 2); }
   return _plane;
 }
 
@@ -203,8 +250,7 @@ function ringLine(radius, color, opacity, dashed) {
  * @param windKt  max sustained wind — drives size, tightness, eye clarity
  * @param lat     latitude: sets rotation sense (CCW north of the equator)
  * @param color   IMD category colour (hex int) used for rings & core tint
- * @param detail  'full' for the live/forecast storm, 'compact' for historical
- *                track markers (fewer layers, no rings, no particles)
+ * @param detail  'full' for the live/forecast storm, 'compact' for track minis
  * @param scale   overall multiplier in world units (1 unit ≈ 1° ≈ 111 km)
  */
 export function makeCyclone({ windKt = 55, lat = 12, color = 0xd98a6a, detail = 'full', scale = 1 } = {}) {
@@ -212,125 +258,61 @@ export function makeCyclone({ windKt = 55, lat = 12, color = 0xd98a6a, detail = 
   const kt = Math.max(20, windKt || 20);
   // 0 at a depression, 1 at a super cyclonic storm
   const p = Math.min(1, Math.max(0, (kt - 25) / 115));
-  // strong storms are physically SMALLER-cored but taller and better organised
   const R = (2.3 + p * 2.4) * scale;               // cloud-shield radius
-  const H = R * (0.34 + p * 0.30);                 // shield depth
-  const eye = 0.09 + p * 0.10;                     // clear-eye fraction
-  const tight = 0.44 - p * 0.14;                   // tighter wrap when intense
-  const arms = p > 0.55 ? 4 : p > 0.3 ? 5 : 6;     // weak storms look messier
-  const spin = (lat >= 0 ? 1 : -1);                // CCW in the northern hemisphere
+  const H = R * (0.36 + p * 0.30);                 // shield depth
+  const eye = 0.05 + p * 0.13;                     // clear-eye fraction
+  const tight = 3.2 - p * 1.4;                     // spiral wrap (smaller = tighter)
+  const arms = p > 0.55 ? 3 : p > 0.3 ? 4 : 5;     // weak storms look messier
+  const spin = (lat >= 0 ? 1 : -1);
+  const ragged = 1 - Math.min(1, p * 1.9);         // depressions are disorganised
   const full = detail === 'full';
 
   g.userData.spin = spin;
-  g.userData.layers = [];
+  const shaderMats = [];
 
-  const addLayer = (rad, y, tex, opacity, rate, tint = 0xffffff) => {
-    const m = new THREE.Mesh(planeGeo(), new THREE.MeshBasicMaterial({
-      map: tex, transparent: true, opacity, depthWrite: false,
-      color: tint, side: THREE.DoubleSide
-    }));
-    m.scale.set(rad, 1, rad);
-    m.position.y = y;
-    m.renderOrder = 40;
-    g.add(m);
-    g.userData.layers.push({ m, rate: rate * spin, y0: y });
-    return m;
-  };
-
-  // 1 · low inflow / feeder bands — darker, widest, under the shield
-  addLayer(R * 1.12, H * 0.10,
-    bandTexture(`b0-${arms}`, { arms: arms + 1, tight: tight + 0.06, eye: eye * 1.3, seed: 3 }),
-    0.34, 0.055, 0x9fb4c8);
-
-  // 2 · mid rain-band decks — the main spiral structure
-  addLayer(R * 0.94, H * 0.42,
-    bandTexture(`b1-${arms}`, { arms, tight, eye, seed: 7, warm: true }), 0.58, 0.10, 0xeef4fb);
-  if (full) {
-    addLayer(R * 0.80, H * 0.66,
-      bandTexture(`b2-${arms}`, { arms: Math.max(3, arms - 1), tight: tight - 0.03, eye: eye * 0.92, seed: 11, warm: true }),
-      0.50, 0.145, 0xf6fafe);
-  }
-
-  // 3 · high outflow cirrus — widest and slowest, canopy over everything
-  addLayer(R * 1.30, H * 0.98,
-    bandTexture('bc', { arms: 7, tight: 0.60, eye: eye * 1.5, seed: 19 }), 0.20, 0.035, 0xdce8f6);
-
-  // 4 · eyewall funnel — flares outward with height (stadium effect)
+  // 0 · sea-surface shadow — grounds the storm over any bright colormap
   {
-    const prof = [];
-    const N = 14;
-    for (let i = 0; i <= N; i++) {
-      const t = i / N;
-      const rr = R * eye * (1.0 + Math.pow(t, 0.72) * 1.45);   // outward slope
-      prof.push(new THREE.Vector2(rr, t * H * 1.06));
-    }
-    // Normal (not additive) blending: additive over the warm end of the thermal
-    // ramp saturated the whole storm to a white blob. Normal blending keeps the
-    // cloud reading as cloud over any colormap.
-    // BackSide only: a DoubleSide lathe draws the far wall AND the near wall over
-    // the eye, and two stacked translucent surfaces summed to an opaque white
-    // plug. Rendering only the inside of the funnel gives the correct "looking
-    // into the stadium" read and leaves the eye clear.
-    const wall = new THREE.Mesh(
-      new THREE.LatheGeometry(prof, 48),
-      new THREE.MeshBasicMaterial({
-        map: wallTexture(), transparent: true, opacity: full ? 0.55 : 0.38,
-        depthWrite: false, side: THREE.BackSide
-      })
-    );
-    wall.renderOrder = 41;
-    g.add(wall);
-    g.userData.layers.push({ m: wall, rate: 0.30 * spin, y0: 0 });
-    g.userData.wall = wall;
-  }
-
-  // 5 · CDO dome — the overshooting cold cloud top above the core
-  if (full) {
-    const dome = new THREE.Mesh(
-      new THREE.SphereGeometry(R * 0.52, 32, 16, 0, Math.PI * 2, 0, Math.PI * 0.46),
-      new THREE.MeshBasicMaterial({
-        color: 0xeaf2fc, transparent: true, opacity: 0.20,
-        depthWrite: false, side: THREE.DoubleSide
-      })
-    );
-    dome.scale.y = (H * 1.12) / (R * 0.52);
-    dome.position.y = H * 0.30;
-    dome.renderOrder = 42;
-    g.add(dome);
-    g.userData.dome = dome;
-    g.userData.layers.push({ m: dome, rate: 0.07 * spin, y0: H * 0.30 });
-  }
-
-  // 6 · vortex streaks on differential rotation (inner air laps the outer air)
-  if (full) {
-    const N = 420;
-    const pos = new Float32Array(N * 3);
-    const st = new Float32Array(N * 3);            // r, a0, omega
-    // Streaks start OUTSIDE the eyewall (1.6·eye), never inside it: seeding them
-    // from the centre outward packed hundreds of sprites into the eye and filled
-    // in the one part of the storm that has to stay clear.
-    const r0 = eye * 1.6;
-    for (let i = 0; i < N; i++) {
-      const rr = R * (r0 + Math.pow(Math.random(), 0.5) * (1 - r0));
-      const a0 = Math.random() * Math.PI * 2;
-      const om = spin * (0.95 / Math.pow(rr / (R * 0.28), 0.85));   // ~v/r shear
-      st[i * 3] = rr; st[i * 3 + 1] = a0; st[i * 3 + 2] = om;
-      pos[i * 3] = Math.cos(a0) * rr;
-      pos[i * 3 + 1] = H * (0.14 + Math.random() * 0.62);
-      pos[i * 3 + 2] = Math.sin(a0) * rr;
-    }
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-    const pts = new THREE.Points(geo, new THREE.PointsMaterial({
-      map: dotTexture(), size: 0.22 * scale, transparent: true, opacity: 0.34,
-      depthWrite: false, sizeAttenuation: true
+    const sh = new THREE.Mesh(planeGeo(), new THREE.MeshBasicMaterial({
+      map: shadowTex(), transparent: true, opacity: full ? 0.62 : 0.48, depthWrite: false
     }));
-    pts.renderOrder = 43;
-    g.add(pts);
-    g.userData.streaks = { pts, st, n: N };
+    sh.scale.set(R * 1.05, 1, R * 1.05);
+    sh.position.y = 0.04;
+    sh.renderOrder = 38;
+    g.add(sh);
   }
 
-  // 7 · sea-surface wind-radii rings + a core glow marking the eye
+  // 1 · main storm dome — the procedural shader does all the work
+  {
+    const mat = stormMaterial({
+      eye, H, tight, arms, spin,
+      dens: 1.25 + p * 0.3,
+      opac: full ? 1.0 : 0.94,
+      ragged, tint: color
+    });
+    const dome = new THREE.Mesh(stormGeo(), mat);
+    dome.scale.set(R, 1, R);
+    dome.position.y = 0.10;
+    dome.renderOrder = 41;
+    g.add(dome);
+    shaderMats.push(mat);
+  }
+
+  // 2 · high cirrus canopy — wider, thinner, slower (parallax = depth)
+  if (full) {
+    const mat = stormMaterial({
+      eye: eye * 1.6, H: H * 1.04, flat: 1, tight: tight * 1.7, arms: Math.max(2, arms - 2),
+      spin: spin * 0.45, dens: 0.55, opac: 0.34, ragged: Math.min(1, ragged + 0.25), tint: 0xdce8f6
+    });
+    const canopy = new THREE.Mesh(stormGeo(), mat);
+    canopy.scale.set(R * 1.32, 1, R * 1.32);
+    canopy.position.y = 0.12;
+    canopy.renderOrder = 42;
+    g.add(canopy);
+    shaderMats.push(mat);
+  }
+
+  // 3 · sea-surface wind-radii rings + pulsing eyewall glow
+  let glow = null;
   if (full) {
     const rings = new THREE.Group();
     const R34 = R * 0.92, R50 = R * 0.60, R64 = R * 0.38;
@@ -341,16 +323,12 @@ export function makeCyclone({ windKt = 55, lat = 12, color = 0xd98a6a, detail = 
     g.add(rings);
     g.userData.rings = { g: rings, R34, R50, R64 };
 
-    // Eyewall glow is an ANNULUS, not a disc — the eye itself stays clear so the
-    // sea and its colormap read straight through the centre of the storm, which
-    // is both what a satellite image looks like and what keeps the marker from
-    // becoming an opaque white dot.
-    const glow = new THREE.Mesh(planeGeo(), new THREE.MeshBasicMaterial({
-      map: ringGlowTexture(), color, transparent: true, opacity: 0.5,
-      depthWrite: false
+    glow = new THREE.Mesh(planeGeo(), new THREE.MeshBasicMaterial({
+      map: ringGlowTex(), color, transparent: true, opacity: 0.5, depthWrite: false
     }));
-    glow.scale.set(R * eye * 2.6, 1, R * eye * 2.6);
+    glow.scale.set(R * Math.max(eye, 0.07) * 2.8, 1, R * Math.max(eye, 0.07) * 2.8);
     glow.position.y = 0.09;
+    glow.renderOrder = 43;
     g.add(glow);
     g.userData.glow = glow;
   }
@@ -359,22 +337,8 @@ export function makeCyclone({ windKt = 55, lat = 12, color = 0xd98a6a, detail = 
 
   /** advance the storm — called every frame from Hazard.update(elapsed) */
   g.userData.tick = (elapsed) => {
-    for (const l of g.userData.layers) l.m.rotation.y = elapsed * l.rate;
-    const s = g.userData.streaks;
-    if (s) {
-      const a = s.pts.geometry.attributes.position;
-      for (let i = 0; i < s.n; i++) {
-        const rr = s.st[i * 3], ang = s.st[i * 3 + 1] + elapsed * s.st[i * 3 + 2];
-        a.array[i * 3] = Math.cos(ang) * rr;
-        a.array[i * 3 + 2] = Math.sin(ang) * rr;
-      }
-      a.needsUpdate = true;
-    }
-    // gentle convective breathing so the storm never looks frozen
-    const b = 1 + Math.sin(elapsed * 0.55) * 0.022;
-    if (g.userData.wall) g.userData.wall.scale.set(b, 1 + Math.sin(elapsed * 0.4) * 0.03, b);
-    if (g.userData.dome) g.userData.dome.scale.set(b, g.userData.dome.scale.y, b);
-    if (g.userData.glow) g.userData.glow.material.opacity = 0.42 + Math.sin(elapsed * 1.6) * 0.13;
+    for (const m of shaderMats) m.uniforms.uTime.value = elapsed;
+    if (glow) glow.material.opacity = 0.42 + Math.sin(elapsed * 1.6) * 0.13;
   };
 
   return g;
