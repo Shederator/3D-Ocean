@@ -16,10 +16,11 @@
 //     bleaching (NOAA HotSpot), HAB/upwelling, OMZ hypoxia, monsoon seas —
 //     recomputed from the real atlases every time the timeline moves.
 //   · Verification — the same engine is backtested: track/intensity replayed
-//     from every 12-hourly analysis of 47 real storms (2019–24) and scored vs
-//     the verified best tracks; genesis probability scored leave-one-year-out
-//     over 30 years (Brier skill, reliability, event capture). The 3D cone is
-//     sized from the model's own backtested errors.
+//     from every 12-hourly analysis of every real storm (2019–25) and scored
+//     vs the verified best tracks; genesis probability scored leave-one-year-
+//     out over 30 years (Brier skill, reliability, event capture). The 3D
+//     cone is sized from the model's own backtested 67th-percentile errors
+//     (NHC convention — 2 of 3 verifying centres fall inside).
 //
 // Data: IBTrACS v04r01 (NOAA NCEI), WOA23, NCEP GODAS, MODIS-Aqua — all real.
 // ============================================================================
