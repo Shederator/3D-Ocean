@@ -1,10 +1,17 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "webapp",
+  "name": "varuna-ocean",
   "compatibility_date": "2026-08-20",
   "pages_build_output_dir": "./dist",
   "compatibility_flags": [
     "nodejs_compat"
+  ],
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "varuna-ocean-production",
+      "database_id": "9efd51c4-4c2e-49c6-b870-0cd31ba985bb"
+    }
   ]
   // "vars": {
   //   "MY_VAR": "my-variable"
