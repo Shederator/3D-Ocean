@@ -1,6 +1,6 @@
 {
  "schema": "varuna.years.v2",
- "generated": "2026-08-28T12:56:37Z",
+ "generated": "2026-08-28T14:00:45Z",
  "note": "per-year packs: GODAS T/S/u/v + ESA OC-CCI chl + archived observations. O2 stays WOA23 climatology (no per-year product). The base pack (../) is the live/current view.",
  "coverage": {
   "minYear": 1998,
@@ -246,7 +246,13 @@
     "v",
     "chl"
    ],
-   "bytes": 4666527
+   "bytes": 4666527,
+   "obs": {
+    "argo": 504,
+    "gliders": 1,
+    "moorings": 19,
+    "ctd": 0
+   }
   },
   {
    "year": 2018,
@@ -258,7 +264,13 @@
     "v",
     "chl"
    ],
-   "bytes": 4686177
+   "bytes": 4686177,
+   "obs": {
+    "argo": 476,
+    "gliders": 0,
+    "moorings": 18,
+    "ctd": 40
+   }
   },
   {
    "year": 2019,
