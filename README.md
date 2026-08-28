@@ -152,7 +152,7 @@ npm run build && <deploy>                    # packs ship with the site
 - **Compact atlas encoding (v3)**: per-(month,level)-block int8 quantization + gzip cuts the 6-atlas payload **19.5 MB → 4.94 MB** (max quantization error: 0.036 °C temp, 0.030 PSU sal, 0.75 µmol/kg O₂), decoded natively in the browser via `DecompressionStream` (`decodeAtlasI8`), with automatic fallback to the legacy int16 (v2) files; boot loads bathymetry, atlases and fleet **in parallel**
 - **Time semantics**: `TIME.nowIndex` is computed from the wall clock at load; `stepPhase(i)` labels each pentad `analysis` / `now` / `outlook` — the UI renders OUTLOOK/NOW badges so climatological expectation is never presented as observation
 - **Diagnostics**: TCHP (ρc<sub>p</sub>∫(T−26)dz), D26 isotherm depth, mixed-layer depth (ΔT>0.2 K), thermocline depth (max |dT/dz|), IMD cyclone classification (D→SuCS)
-- **Storage**: static assets (bathymetry binary + JSON metadata + real data samples in `public/static/data/`) + Worker API; no persistent backend state — swap-ready for INCOIS LAS/ERDDAP
+- **Storage**: static assets (bathymetry binary + JSON metadata + real data samples in `public/static/data/`) + Worker API; Cloudflare D1 stores only Telegram subscribers, consumed update IDs, and per-recipient delivery dedupe keys
 - **Data flow**: `bathy.bin` → Float32 GPU texture + JS bilinear sampler → terrain/water/skirt shaders + science probes + REST API
 
 ## User Guide
@@ -202,7 +202,7 @@ node tools/playback_qa.mjs
 ```
 
 ## Deployment
-- **Platform**: Cloudflare Pages (Worker serves the REST API, no bindings needed)
+- **Platform**: Cloudflare Pages (Worker serves the REST API; Telegram delivery uses a D1 `DB` binding)
 - **Status**: ✅ Active in sandbox
 - **Tech Stack**: Hono + TypeScript + Three.js + TailwindCSS-free custom dark UI
 - **Last Updated**: 2026-08-28 (time machine: 28 archive years staged 1998–2025)
@@ -218,8 +218,14 @@ npm install
 python3 tools/build_year_data.py 2025-1998 fields   # ~2 min/year
 python3 tools/build_year_data.py 2025-1998 obs      # Argo publishes first
 
-# 2) build the deployable site (static assets + Worker)
+# 2) build and test the deployable site (static assets + Worker)
+npm test
 npm run build                                        # → dist/
+
+# Telegram setup (required only for bot delivery):
+# - create/bind a D1 database as DB and apply migrations/0001_telegram_delivery_dedupe.sql
+# - set TELEGRAM_BOT_TOKEN as a Cloudflare secret; never commit it
+# - configure this token on ONE canonical deployment only
 
 # 3) deploy — two equivalent paths:
 # (a) YOUR Cloudflare account (full control, custom domains, your quota):
@@ -234,13 +240,19 @@ npx wrangler pages deploy dist --project-name varuna
 curl https://<your-site>/static/data/real/years/index.json   # 28 years
 curl https://<your-site>/api/live/observations               # live feed proxy
 ```
-No database, no cron, no secrets required. The only moving part is the live
-GTS proxy in the Worker; everything else is immutable static files. To update
-data later: re-run step 1 for the year(s) you want, rebuild, redeploy.
+The ocean application itself needs no database, cron, or secret. Telegram is the
+only stateful integration: its token is a server-side secret and D1 provides the
+cross-isolate idempotency ledger. To update ocean data later, re-run step 1 for
+the year(s) you want, rebuild, and redeploy.
+
+### Telegram duplicate-delivery safety
+- Telegram `getUpdates` batches are acknowledged with `offset = max(update_id) + 1`; `/start` no longer remains in the backlog and cannot be replayed by each status poll.
+- D1 atomically claims every `update_id` and every `(dedupe_key, chat_id)` delivery before sending, so concurrent tabs and Worker isolates skip duplicates.
+- The bot token is accepted only from `TELEGRAM_BOT_TOKEN`; there is no source-code fallback. If a token was ever committed, revoke it with BotFather and configure the replacement on only the canonical deployment. Revocation is required to stop old deployments that still contain the exposed token.
 
 ## Current limitations and next steps
-- Telegram subscriber discovery uses Bot API polling while the VARUNA app is active; production should move `/start` handling to a Telegram webhook or scheduled Worker for always-on delivery.
-- Add automated Telegram API contract tests with a mocked Bot API before changing message delivery logic.
+- Telegram subscriber discovery still uses Bot API polling while the VARUNA app is active; a webhook or scheduled Worker would provide always-on subscription handling.
+- Separate deployments do not share a D1 database. Do not configure the same Telegram bot token on multiple independent deployments; use one canonical bot Worker or a shared webhook service.
 - Continue usability testing of the compact Hazards and Analytics panels on small tablets.
 
 ## Movement history & hydration guarantees (latest)

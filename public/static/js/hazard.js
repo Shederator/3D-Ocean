@@ -189,7 +189,12 @@ export const Hazard = {
     futLine.computeLineDistances();
     g.add(futLine);
 
-    // cone of uncertainty sized from the model's OWN backtested track errors
+    // ---- cone of uncertainty --------------------------------------------
+    // Sized from the model's OWN backtested track errors. Rendered as a
+    // triangle strip between the left/right edge polylines with a custom
+    // shader: a solid readable body that BRIGHTENS toward its rim, plus
+    // luminous edge lines and 24-hourly rib arcs — unmissable over any
+    // colormap, day or night side of the scene.
     const radii = sys.coneRadiiKm || { 0: 0, 24: 60, 48: 105, 72: 170 };
     const ks = Object.keys(radii).map(Number).sort((a, b) => a - b);
     const kLast = ks[ks.length - 1], kPrev = ks.length > 1 ? ks[ks.length - 2] : 0;
@@ -205,29 +210,81 @@ export const Hazard = {
     const left = [], right = [];
     for (let i = 0; i < fut.length; i++) {
       const p = fut[i];
-      const rDeg = rAt(p.tau_h) / 111;
+      const rDeg = Math.max(0.12, rAt(p.tau_h) / 111);
       const nx = fut[Math.min(fut.length - 1, i + 1)], pv = fut[Math.max(0, i - 1)];
       let dx = nx.lon - pv.lon, dy = nx.lat - pv.lat;
       const L = Math.hypot(dx, dy) || 1; dx /= L; dy /= L;
       left.push([p.lon - dy * rDeg, p.lat + dx * rDeg]);
       right.push([p.lon + dy * rDeg, p.lat - dx * rDeg]);
     }
-    const poly = [...left, ...right.reverse()];
-    if (poly.length > 4) {
-      const shape = new THREE.Shape(poly.map(([lo, la]) => {
-        const [x, z] = toWorld(lo, la); return new THREE.Vector2(x, -z);
-      }));
-      const coneGeo = new THREE.ShapeGeometry(shape);
-      coneGeo.rotateX(Math.PI / 2);
-      const cone = new THREE.Mesh(coneGeo, new THREE.MeshBasicMaterial({
-        color: 0xd98a6a, transparent: true, opacity: 0.13, side: THREE.DoubleSide, depthWrite: false }));
-      cone.position.y = 0.45;
+    if (left.length > 2) {
+      const n = left.length;
+      const pos = new Float32Array(n * 2 * 3);
+      const uvA = new Float32Array(n * 2 * 2);       // u = along-track, v = across
+      for (let i = 0; i < n; i++) {
+        const [lx, lz] = toWorld(left[i][0], left[i][1]);
+        const [rx, rz] = toWorld(right[i][0], right[i][1]);
+        pos.set([lx, 0.46, lz], i * 6);
+        pos.set([rx, 0.46, rz], i * 6 + 3);
+        const u = i / (n - 1);
+        uvA.set([u, 0], i * 4);
+        uvA.set([u, 1], i * 4 + 2);
+      }
+      const idx = [];
+      for (let i = 0; i < n - 1; i++) {
+        const a = i * 2, b = a + 1, c = a + 2, d = a + 3;
+        idx.push(a, b, c, b, d, c);
+      }
+      const coneGeo = new THREE.BufferGeometry();
+      coneGeo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+      coneGeo.setAttribute('uv', new THREE.BufferAttribute(uvA, 2));
+      coneGeo.setIndex(idx);
+      const coneMat = new THREE.ShaderMaterial({
+        transparent: true, depthWrite: false, side: THREE.DoubleSide,
+        uniforms: { uColor: { value: new THREE.Color(0xe8926a) },
+                    uEdge:  { value: new THREE.Color(0xffb27a) } },
+        vertexShader: `varying vec2 vUv; void main(){ vUv = uv;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }`,
+        fragmentShader: `
+          uniform vec3 uColor; uniform vec3 uEdge; varying vec2 vUv;
+          void main(){
+            float e = abs(vUv.y - 0.5) * 2.0;                 // 0 centre → 1 rim
+            float rim  = smoothstep(0.82, 1.0, e);            // luminous rim band
+            float body = 0.30 + 0.18 * e * e;                 // readable body fill
+            // subtle along-track hatching so the cone reads as FORECAST, not data
+            float hatch = 0.06 * step(0.5, fract(vUv.x * 22.0));
+            vec3 col = mix(uColor, uEdge, rim);
+            gl_FragColor = vec4(col, min(0.9, body + rim * 0.55 + hatch));
+          }`
+      });
+      const cone = new THREE.Mesh(coneGeo, coneMat);
       cone.renderOrder = 30;
-      const edgePts = poly.map(([lo, la]) => { const [x, z] = toWorld(lo, la); return new THREE.Vector3(x, 0.5, z); });
+      this.coneGroup.add(cone);
+
+      // bright edge outlines (both sides + closing arc at the far end)
+      const edgePts = [...left, ...right.slice().reverse()].map(([lo, la]) => {
+        const [x, z] = toWorld(lo, la); return new THREE.Vector3(x, 0.52, z);
+      });
       edgePts.push(edgePts[0]);
       const edge = new THREE.Line(new THREE.BufferGeometry().setFromPoints(edgePts),
-        new THREE.LineBasicMaterial({ color: 0xd98a6a, transparent: true, opacity: 0.45 }));
-      this.coneGroup.add(cone, edge);
+        new THREE.LineBasicMaterial({ color: 0xffb27a, transparent: true, opacity: 0.95 }));
+      edge.renderOrder = 31;
+      this.coneGroup.add(edge);
+
+      // 24-hourly rib arcs across the cone — lead-time structure at a glance
+      for (let i = 1; i < n; i++) {
+        if (fut[i].tau_h % 24 !== 0) continue;
+        const [lx, lz] = toWorld(left[i][0], left[i][1]);
+        const [rx, rz] = toWorld(right[i][0], right[i][1]);
+        const rib = new THREE.Line(
+          new THREE.BufferGeometry().setFromPoints([
+            new THREE.Vector3(lx, 0.5, lz), new THREE.Vector3(rx, 0.5, rz)]),
+          new THREE.LineDashedMaterial({ color: 0xffc79a, transparent: true, opacity: 0.55,
+            dashSize: 0.22, gapSize: 0.16 }));
+        rib.computeLineDistances();
+        rib.renderOrder = 31;
+        this.coneGroup.add(rib);
+      }
     }
 
     // genesis seed — pulsing disturbance marker at the OGP maximum
