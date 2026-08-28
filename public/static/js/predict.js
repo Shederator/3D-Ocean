@@ -722,8 +722,17 @@ export function genesisProb(basinId, pentadIdx, year = null) {
 }
 
 // ---------------------------------------------------------------------------
-// GENESIS BACKTEST — leave-one-year-out Brier skill vs climatological base
-// rate over every (year, basin, pentad) cell 1995–2024, plus reliability.
+// GENESIS BACKTEST (v3) — leave-one-year-out Brier skill of the FULL model
+// (climatology blend × year multiplier) over every (year, basin, pentad)
+// cell, scored against TWO references:
+//   · flat base rate      — "does it beat knowing nothing"
+//   · seasonal climatology — "does it know anything about THIS year"
+// v2 scored 0.00 % against the second by construction. The year multiplier
+// uses the real published DMI + the year's genuine GODAS OGP anomaly, both
+// available before / during the season — no target-year genesis data leaks
+// into the LOO fold (rates & curve are refit without the year; βs are the
+// shipped full-sample fit, validated separately by the spec-selection LOO
+// in tools/experiment_genesis_v3c.mjs).
 // ---------------------------------------------------------------------------
 let _genBt = null;
 export function genesisBacktest() {
@@ -740,42 +749,46 @@ export function genesisBacktest() {
     if (y >= 0 && y < years) occ[e.basin][y][e.pentad] = 1;
   }
   const rel = Array.from({ length: 5 }, () => ({ n: 0, p: 0, o: 0 }));   // reliability bins
-  let bs = 0, bsRef = 0, cells = 0, evTot = 0, evTopQ = 0;
+  let bs = 0, bsFlat = 0, bsSeas = 0, cells = 0, evTot = 0, evTopQ = 0;
   const perBasin = {};
   for (const b of BASINS) {
-    // full-sample OGP peaks (year-independent — fields are climatology)
+    // OGP peaks from the climatology fields (curve input)
     const peaks = [];
     for (let p = 0; p < 73; p++) peaks.push(ogpBasinPeak(b, p).peak);
-    const counts = new Float64Array(73);
-    for (const e of GENESIS) if (e.basin === b.id) counts[e.pentad]++;
-    let bBS = 0, bRef = 0, bCells = 0;
+    let bBS = 0, bFlat = 0, bSeas = 0, bCells = 0;
     for (let y = 0; y < years; y++) {
-      // leave-one-year-out calibration
+      const season = y0 + y;
+      // leave-one-year-out calibration (rates + curve without the test year)
       const cLoo = new Float64Array(73);
       for (const e of GENESIS) if (e.basin === b.id && e.season - y0 !== y) cLoo[e.pentad]++;
       const rateLoo = smoothCounts(cLoo).map(v => v / (years - 1));
       const curve = fitCurve(peaks.map((pk, p) => [pk, rateLoo[p]]));
-      const base = rateLoo.reduce((s, v) => s + v, 0) / 73;              // climo base rate
+      const base = rateLoo.reduce((s, v) => s + v, 0) / 73;              // flat base rate
+      const Ps = new Float64Array(73);
       for (let p = 0; p < 73; p++) {
-        const P = blendProb(curve, peaks[p], rateLoo[p]);
+        const climo = blendProb(curve, peaks[p], rateLoo[p]);            // v2 (seasonal ref)
+        const P = clamp(climo * yearMultiplier(b.id, season, p), 0, 0.95); // v3
+        Ps[p] = P;
         const o = occ[b.id][y][p];
-        bBS += (P - o) ** 2; bRef += (base - o) ** 2; bCells++;
+        bBS += (P - o) ** 2; bFlat += (base - o) ** 2; bSeas += (climo - o) ** 2; bCells++;
         const bin = min(4, Math.floor(P / 0.1));
         rel[bin].n++; rel[bin].p += P; rel[bin].o += o;
         if (o) { evTot++; }
       }
       // event capture: events falling in the top-quartile P pentads of the year
-      const Ps = peaks.map((pk, p) => blendProb(curve, pk, rateLoo[p]));
       const thr = [...Ps].sort((a, b2) => b2 - a)[Math.floor(73 * 0.25)];
       for (let p = 0; p < 73; p++) if (occ[b.id][y][p] && Ps[p] >= thr) evTopQ++;
     }
-    bs += bBS; bsRef += bRef; cells += bCells;
-    perBasin[b.id] = { name: b.name, bss: 1 - bBS / bRef,
+    bs += bBS; bsFlat += bFlat; bsSeas += bSeas; cells += bCells;
+    perBasin[b.id] = { name: b.name,
+                       bss: 1 - bBS / bFlat,
+                       bssSeasonal: 1 - bBS / bSeas,
                        events: GENESIS.filter(e => e.basin === b.id).length };
   }
   _genBt = {
     years: `${y0}–${y1}`, cells, events: GENESIS.length,
-    bss: 1 - bs / bsRef,                          // Brier skill vs climo base rate
+    bss: 1 - bs / bsFlat,             // Brier skill vs flat base rate
+    bssSeasonal: 1 - bs / bsSeas,     // Brier skill vs seasonal climatology (v2 ≡ 0)
     perBasin,
     captureTopQuartile: evTot ? evTopQ / evTot : 0,
     reliability: rel.map((r, i) => ({
@@ -837,28 +850,39 @@ export function prognosticSystemsAt(pentadIdx, coneRadiiKm = null) {
 }
 
 // ---------------------------------------------------------------------------
-// Annual formation-probability strip (73 pentads) — calibrated P per basin
+// Annual formation-probability strip (73 pentads) — calibrated P per basin,
+// YEAR-AWARE (v3): the strip is computed for the time machine's viewYear and
+// cached per year, so switching years actually changes the chart. Alongside
+// the multi-year observed histogram it now carries the VIEWED season's real
+// genesis events so the display shows what actually formed that year.
 // ---------------------------------------------------------------------------
 let _strip = null;
+let _stripYear = null;
 export function annualRiskStrip() {
-  if (_strip) return _strip;
+  const vy = TIME.viewYear;
+  if (_strip && _stripYear === vy) return _strip;
   const risk = new Float32Array(73);
   const byBasin = {};
   for (const b of BASINS) byBasin[b.id] = new Float32Array(73);
   for (let p = 0; p < 73; p++) {
     let hi = 0;
     for (const b of BASINS) {
-      const v = genesisProb(b.id, p);
+      const v = genesisProb(b.id, p, vy);
       byBasin[b.id][p] = v;
       if (v > hi) hi = v;
     }
     risk[p] = hi;
   }
-  // observed 30-yr formation histogram (for the strip's context row)
+  // observed multi-year formation histogram (context row)
   const years = GEN_YEARS[1] - GEN_YEARS[0] + 1;
   const obs = new Float32Array(73);
   for (const e of GENESIS) obs[e.pentad] += 1 / years;
-  _strip = { risk, byBasin, obs, ticks: [] };
+  // ACTUAL genesis events of the viewed season (drawn as event markers)
+  const yearEvents = GENESIS
+    .filter(e => e.season === vy)
+    .map(e => ({ pentad: e.pentad, basin: e.basin, name: e.name || e.sid || '' }));
+  _strip = { risk, byBasin, obs, yearEvents, year: vy, ticks: [] };
+  _stripYear = vy;
   return _strip;
 }
 

@@ -38,11 +38,14 @@ const { Bathy } = await import(path.join(ROOT, 'public/static/js/bathy.js'));
 await Promise.all([Bathy.load(), om.loadRealData()]);
 const P = await import(path.join(ROOT, 'public/static/js/predict.js'));
 
-const [tr, gn] = await Promise.all([
+const optJson = f => readFile(path.join(PUB, 'static/data/samples/' + f), 'utf8').then(JSON.parse).catch(() => null);
+const [tr, gn, climate, yearOgp] = await Promise.all([
   readFile(path.join(PUB, 'static/data/samples/ibtracs_ni_real_tracks.json'), 'utf8').then(JSON.parse),
-  readFile(path.join(PUB, 'static/data/samples/ibtracs_ni_genesis.json'), 'utf8').then(JSON.parse)
+  readFile(path.join(PUB, 'static/data/samples/ibtracs_ni_genesis.json'), 'utf8').then(JSON.parse),
+  optJson('climate_indices.json'),
+  optJson('year_ogp.json')
 ]);
-P.initPredict(tr.storms.filter(s => s.track.length > 6), gn);
+P.initPredict(tr.storms.filter(s => s.track.length > 6), gn, { climate, yearOgp });
 
 const args = new Set(process.argv.slice(2));
 const out = {};
@@ -74,6 +77,7 @@ const gbt = P.genesisBacktest();
 out.genesisMs = Math.round(performance.now() - t0);
 out.genesis = {
   bss: +(gbt.bss * 100).toFixed(2),
+  bssSeasonal: +(gbt.bssSeasonal * 100).toFixed(2),
   capture: +(gbt.captureTopQuartile * 100).toFixed(1),
   perBasin: Object.fromEntries(Object.entries(gbt.perBasin).map(([k, v]) => [k, +(v.bss * 100).toFixed(2)])),
   reliability: gbt.reliability.map(r => ({
@@ -123,7 +127,7 @@ if (args.has('--json')) {
   for (const [t, r] of Object.entries(out.track))
     console.log(`+${t}h`.padEnd(6) + String(r.modelKm).padEnd(8) + String(r.persistKm).padEnd(9) +
       String(r.imdKm).padEnd(9) + String(r.skillVsPersist).padEnd(9) + String(r.vmaxMAE).padEnd(7) + r.persistMAE);
-  console.log(`\nGENESIS: BSS=${out.genesis.bss}%  capture=${out.genesis.capture}%  perBasin=${JSON.stringify(out.genesis.perBasin)}`);
+  console.log(`\nGENESIS: BSS(flat)=${out.genesis.bss}%  BSS(seasonal)=${out.genesis.bssSeasonal}%  capture=${out.genesis.capture}%  perBasin=${JSON.stringify(out.genesis.perBasin)}`);
   console.log('reliability:');
   for (const r of out.genesis.reliability)
     console.log(`  ${r.bin.padEnd(8)} n=${String(r.n).padEnd(6)} fcst=${r.f}%  obs=${r.o}%`);

@@ -35,7 +35,7 @@ import { toast } from './ui.js';
 import { makeCyclone } from './cyclone.js';
 import {
   initPredict, prognosticSystemsAt, runBacktest, genesisBacktest, backtestConeRadii,
-  ogpAt, basinOutlook, annualRiskStrip, envIndices
+  ogpAt, basinOutlook, annualRiskStrip, envIndices, yearCovariates
 } from './predict.js';
 
 const fmtLL = (lon, lat) => `${Math.abs(lat).toFixed(1)}°${lat >= 0 ? 'N' : 'S'} ${Math.abs(lon).toFixed(1)}°E`;
@@ -97,11 +97,17 @@ export const Hazard = {
     this.group.visible = false;
     Scene.scene.add(this.group);
     try {
-      const [tr, gn] = await Promise.all([
+      const [tr, gn, climate, yearOgp] = await Promise.all([
         fetch('/static/data/samples/ibtracs_ni_real_tracks.json').then(r => r.json()),
-        fetch('/static/data/samples/ibtracs_ni_genesis.json').then(r => r.json())
+        fetch('/static/data/samples/ibtracs_ni_genesis.json').then(r => r.json()),
+        // v3 year conditioning: real ONI/DMI climate indices + per-year OGP
+        // profiles from the GODAS year packs. Optional — the engine degrades
+        // gracefully to the calibrated climatology if either is missing.
+        fetch('/static/data/samples/climate_indices.json').then(r => r.ok ? r.json() : null).catch(() => null),
+        fetch('/static/data/samples/year_ogp.json').then(r => r.ok ? r.json() : null).catch(() => null)
       ]);
-      this.storms = initPredict(tr.storms.filter(s => s.track.length > 6), gn);
+      this.storms = initPredict(tr.storms.filter(s => s.track.length > 6), gn,
+                                { climate, yearOgp });
     } catch { this.storms = initPredict([], null); }
     this.buildTracks();
     this.buildTCHP();
@@ -576,6 +582,20 @@ export const Hazard = {
       </div>`;
     }
 
+    // ---- v3 year-conditioning provenance (why THIS year differs) ----
+    let yrCovHTML = '';
+    try {
+      const covB = yearCovariates('bob', TIME.viewYear, idx);
+      const covA = yearCovariates('as', TIME.viewYear, idx);
+      const f = (v, d = 2) => (v == null ? '—' : (v >= 0 ? '+' : '') + v.toFixed(d));
+      yrCovHTML = `
+      <div class="hz-bt-note" style="margin-top:4px">
+        ${TIME.viewYear} conditioning (${covB.season}): DMI ${f(covB.dmi)} · ONI ${f(covB.oni)} ·
+        OGP anom BoB ${f(covB.ogpAnom, 1)}σ / AS ${f(covA.ogpAnom, 1)}σ →
+        ×${covB.multiplier.toFixed(2)} BoB · ×${covA.multiplier.toFixed(2)} AS
+      </div>`;
+    } catch { /* provenance is cosmetic */ }
+
     // ---- verification (track backtest + genesis backtest) ----
     let bt = null, gbt = null, btErr = null;
     try { bt = runBacktest(); gbt = genesisBacktest(); } catch (e) { btErr = String(e); }
@@ -603,6 +623,7 @@ export const Hazard = {
       <div class="chart-title" style="margin:10px 0 4px">Formation probability <span class="lgd">${gbt.events} real events · ${gbt.years}</span></div>
       <div class="hz-kv-row">
         <span class="hz-kv"><b>Brier skill</b>${(gbt.bss * 100).toFixed(0)}%</span>
+        <span class="hz-kv"><b>vs seasonal</b>${(gbt.bssSeasonal * 100).toFixed(1)}%</span>
         <span class="hz-kv"><b>Capture</b>${(gbt.captureTopQuartile * 100).toFixed(0)}%</span>
         ${Object.values(gbt.perBasin).map(b => `<span class="hz-kv"><b>${b.name}</b> BSS ${(b.bss * 100).toFixed(0)}%</span>`).join('')}
       </div>
@@ -642,10 +663,11 @@ export const Hazard = {
       ${sec('fa-hurricane', 'Cyclone outlook', systems.length ? `${systems.length} predicted` : 'clear')}
       ${sysHTML}
 
-      ${sec('fa-calendar-days', 'Annual formation chance')}
+      ${sec('fa-calendar-days', `Formation chance — ${TIME.viewYear}`)}
       <div class="chart-block hz-risk-chart">
         <canvas class="chart-canvas" id="hz-risk-strip" style="cursor:pointer"></canvas>
-        <div class="chart-hint"><i class="fa-solid fa-hand-pointer"></i>Click the chart to inspect another date</div>
+        <div class="chart-hint"><i class="fa-solid fa-hand-pointer"></i>Click the chart to inspect another date · ▴ = ${TIME.viewYear} genesis events</div>
+        ${yrCovHTML}
       </div>
 
       <details class="hz-details hz-tools-details">
@@ -677,7 +699,7 @@ export const Hazard = {
       const cv = document.getElementById('hz-risk-strip');
       if (!cv) return;
       const strip = annualRiskStrip();
-      drawProbStrip(cv, strip.risk, strip.obs, idx);
+      drawProbStrip(cv, strip.risk, strip.obs, idx, { yearEvents: strip.yearEvents });
       cv.onclick = e => {
         const r = cv.getBoundingClientRect();
         const p = Math.round((e.clientX - r.left) / r.width * 72);
