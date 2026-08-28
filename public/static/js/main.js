@@ -385,6 +385,7 @@ const actions = {
       // 7) UI refresh — timeline chrome, stats, analysis, advisories
       actions.refreshCounts();
       refreshTimeUI(UI);
+      refreshVariableUI(UI);   // legend honesty label (O₂ = climatology in archive years)
       refreshStats(UI);
       Analysis.refresh();
       Advisory.onTimeChange();

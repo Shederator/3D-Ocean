@@ -852,7 +852,10 @@ export function refreshVariableUI(UI) {
   const { state } = UI;
   const v = VARIABLES[VAR_INDEX[state.varId]];
   document.querySelectorAll('.var-chip').forEach(b => b.classList.toggle('active', b.dataset.var === state.varId));
-  UI.$('lg-title').innerHTML = `${state.anomaly ? v.name + ' anomaly' : v.name} <em>· ${v.unit}</em>`;
+  // Honesty label: archive years have no per-year O2 product — the app reuses
+  // the WOA23 climatology for dissolved oxygen and says so in the legend.
+  const oxyClim = state.varId === 'oxy' && !isCurrentYearView() ? ' · WOA23 climatology (no per-year O₂ product)' : '';
+  UI.$('lg-title').innerHTML = `${state.anomaly ? v.name + ' anomaly' : v.name} <em>· ${v.unit}${oxyClim}</em>`;
   UI.$('iso-label').textContent = `${v.short} isosurface`;
   refreshColorbar(UI);
   refreshIso(UI);
