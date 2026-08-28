@@ -575,24 +575,32 @@ export function buildUI(state, actions) {
       .map(e => (typeof e === 'number' ? { year: e } : e))
       .map(e => [e.year, e]));
     // … projected over the FULL supported range (index.json `coverage`, or a
-    // sane fallback until it loads). Every year is listed; years the pipeline
-    // hasn't published yet render as "staging" and stay non-clickable.
+    // sane fallback until it loads). Compact grid: the live year is a pinned
+    // row on top, archive years are dense 4-per-row chips (partial coverage
+    // = amber dot, unstaged = dashed/disabled) — the whole range scans at a
+    // glance instead of a 28-row list.
     const cov = YEARS.coverage || { minYear: 1998, maxYear: TIME.year - 1 };
-    const item = (y, sub, active, cls = '') => `
-      <button class="yr-item${active ? ' active' : ''}${cls}" role="option"
-              aria-selected="${active}" data-year="${y}" ${cls ? 'disabled' : ''}>
-        <span class="yr-y">${y}</span><span class="yr-sub">${sub}</span>
-      </button>`;
-    let html = item(TIME.year, 'live · analysis + outlook', TIME.viewYear === TIME.year);
+    let html = `
+      <button class="yr-live" role="option" data-year="${TIME.year}"
+              aria-selected="${TIME.viewYear === TIME.year}">
+        <span class="yr-y">${TIME.year}</span><span class="yr-sub">LIVE · analysis + outlook</span>
+      </button>
+      <div class="yr-grid-cap">Archive · real GODAS / ESA-CCI / Argo</div>
+      <div class="yr-grid">`;
     for (let y = cov.maxYear; y >= cov.minYear; y--) {
       if (y === TIME.year) continue;
       const e = staged.get(y);
-      html += e
-        ? item(y, e.monthsReal && e.monthsReal < 12
-            ? `archive · ${e.monthsReal} months` : 'archive · full year',
-            TIME.viewYear === y)
-        : item(y, 'archive · staging…', false, ' pending');
+      const active = TIME.viewYear === y;
+      if (e) {
+        const partial = e.monthsReal && e.monthsReal < 12;
+        html += `<button class="yr-item${active ? ' active' : ''}${partial ? ' partial' : ''}"
+                   role="option" aria-selected="${active}" data-year="${y}"
+                   title="${y} — ${partial ? `${e.monthsReal} months of real data` : 'full year of real data'}">${y}</button>`;
+      } else {
+        html += `<button class="yr-item pending" disabled title="${y} — staging…">${y}</button>`;
+      }
     }
+    html += '</div>';
     yrMenu.innerHTML = html;
   };
   const closeYearMenu = () => {
@@ -611,7 +619,7 @@ export function buildUI(state, actions) {
     }).catch(() => {});
   };
   yrMenu.addEventListener('click', e => {
-    const b = e.target.closest('.yr-item');
+    const b = e.target.closest('.yr-item, .yr-live');
     if (!b || b.disabled) return;
     closeYearMenu();
     actions.setYear(+b.dataset.year);
@@ -619,7 +627,7 @@ export function buildUI(state, actions) {
   // Hover = intent: start streaming that year's pack immediately so the click
   // lands on an already-decoded (or at least in-flight) pack — feels instant.
   yrMenu.addEventListener('pointerover', e => {
-    const b = e.target.closest('.yr-item');
+    const b = e.target.closest('.yr-item, .yr-live');
     if (b && !b.disabled) prefetchYear(+b.dataset.year);
   });
   addEventListener('pointerdown', e => {
@@ -940,7 +948,9 @@ export function refreshTimeUI(UI) {
     : phase === 'now'
       ? '<span class="td-phase now" title="The current pentad (today)">NOW</span>'
       : '';
-  tl.innerHTML = `${range} <span class="td-year">${d0.getUTCFullYear()}</span>${phaseTag}`;
+  // Year deliberately omitted — the year-selector chip right next to this
+  // readout owns the year; repeating it here wasted ~5ch of dock width.
+  tl.innerHTML = `${range}${phaseTag}`;
   tl.title = `${seasonOfStep(i)} · pentad ${i + 1}/${TIME.steps} · day ${dayOfYear(i)} · ` +
     (phase === 'outlook'
       ? 'climatological outlook — this pentad is after today; fields are the WOA/GODAS/MODIS seasonal expectation'
