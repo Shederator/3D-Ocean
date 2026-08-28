@@ -13,6 +13,11 @@
 // responses fetched from ERDDAP & IBTrACS).
 // ============================================================================
 import { Hono } from 'hono'
+import {
+  claimTelegramDelivery, consumeTelegramUpdates, deactivateTelegramChat,
+  listTelegramChats, releaseTelegramDelivery, rememberTelegramChat, telegramAPI,
+  type D1Like
+} from './telegram'
 // The real-data facade is dependency-free ES module JS — shared verbatim
 // between the browser and this Worker.
 // @ts-ignore — plain JS module without types
@@ -522,65 +527,46 @@ api.get('/hazards/tchp', async (c) => {
 })
 
 // ============================================================ Telegram alerts
-// The bot token lives ONLY on the server (Cloudflare secret / .dev.vars) — it
-// is never shipped to the browser. The Worker is stateless, so subscriber
-// chat-ids are discovered from Telegram's getUpdates on each call and merged
-// with any ids the client has cached from previous sends (localStorage).
-// Private project: the @varuna1_bot token ships as a built-in default so the
-// alert service works on any deploy without extra setup. A TELEGRAM_BOT_TOKEN
-// binding (Cloudflare secret / .dev.vars) still takes precedence, so the token
-// can be rotated without a code change.
-const TG_DEFAULT_TOKEN = '8848958977:AAELILha6-RFPFtiD_QQwYcZw0APu06GRdk'
+// The token must be a Cloudflare secret / .dev.vars binding. Never put a bot
+// token in source: old deployments would otherwise keep operating the same bot.
 const tgToken = (c: any): string | null =>
-  (c.env && (c.env as any).TELEGRAM_BOT_TOKEN) || TG_DEFAULT_TOKEN
+  (c.env && (c.env as any).TELEGRAM_BOT_TOKEN) || null
+const tgDB = (c: any): D1Like | undefined => c.env && (c.env as any).DB
 
-async function tgAPI(token: string, method: string, body?: any) {
-  const r = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
-    method: body ? 'POST' : 'GET',
-    headers: body ? { 'content-type': 'application/json' } : undefined,
-    body: body ? JSON.stringify(body) : undefined
-  })
-  return r.json() as Promise<any>
-}
-
-// A fresh /start receives the current operational report immediately — never a
-// generic welcome wall of text. The browser supplies the same live bulletin
-// shown in the Advisories panel when it polls /status. Greeted ids are cached
-// per Worker isolate; the freshness window prevents old backlog re-sends.
-const tgGreeted = new Set<number>()
-
-async function tgDiscoverChats(token: string, firstReport = ''): Promise<{ id: number, name: string }[]> {
-  const upd = await tgAPI(token, 'getUpdates')
-  const chats = new Map<number, string>()
+// Consume each Telegram update, persist the subscriber, and welcome a fresh
+// /start at most once. consumeTelegramUpdates advances Telegram's offset and
+// claims update_id in D1 before this function performs any send side effect.
+async function tgDiscoverChats(
+  token: string,
+  firstReport = '',
+  db?: D1Like
+): Promise<{ id: number, name: string }[]> {
+  const updates = await consumeTelegramUpdates(token, db)
   const welcomes: Promise<any>[] = []
   const nowS = Date.now() / 1000
-  if (upd.ok) for (const u of upd.result) {
+  for (const u of updates) {
     const ch = u.message?.chat || u.my_chat_member?.chat || u.channel_post?.chat
-    if (ch && (u.my_chat_member ? u.my_chat_member.new_chat_member?.status !== 'kicked' : true))
-      chats.set(ch.id, ch.title || [ch.first_name, ch.last_name].filter(Boolean).join(' ') || ch.username || String(ch.id))
-    // Fresh /start (last 15 min) → send today's full live report as the very
-    // first message. If no report was supplied, leave it for the next status
-    // poll rather than falling back to a generic welcome message.
+    const kicked = u.my_chat_member?.new_chat_member?.status === 'kicked'
+    if (ch && kicked) {
+      await deactivateTelegramChat(db, ch.id)
+    } else if (ch) {
+      const name = ch.title || [ch.first_name, ch.last_name].filter(Boolean).join(' ') || ch.username || String(ch.id)
+      await rememberTelegramChat(db, { id: ch.id, name })
+    }
+
     const m = u.message
     if (firstReport && m?.chat && typeof m.text === 'string' &&
         /^\/start(?:@\w+)?(?:\s|$)/i.test(m.text.trim()) &&
-        nowS - (m.date || 0) < 15 * 60 && !tgGreeted.has(m.chat.id)) {
-      tgGreeted.add(m.chat.id)
-      welcomes.push(tgAPI(token, 'sendMessage', {
+        nowS - (m.date || 0) < 15 * 60) {
+      welcomes.push(telegramAPI(token, 'sendMessage', {
         chat_id: m.chat.id,
         text: '\u2705 <b>Subscribed.</b> Here are the ocean conditions right now:\n\n' + firstReport,
         parse_mode: 'HTML', disable_web_page_preview: true
-      }).then(result => {
-        if (!result.ok) tgGreeted.delete(m.chat.id)
-        return result
-      }).catch(() => {
-        tgGreeted.delete(m.chat.id)
-        return null
-      }))
+      }).catch(() => null))
     }
   }
   if (welcomes.length) await Promise.all(welcomes)
-  return [...chats].map(([id, name]) => ({ id, name }))
+  return listTelegramChats(db)
 }
 
 // GET/POST /api/telegram/status → bot health + subscribers. The app uses POST
@@ -594,9 +580,9 @@ const telegramStatus = async (c: any) => {
     if (liveReport.length > 3800) return bad(c, 'live_report too long (max 3800 chars)')
   }
   try {
-    const me = await tgAPI(token, 'getMe')
+    const me = await telegramAPI(token, 'getMe')
     if (!me.ok) return c.json({ configured: false, bot: null, chats: [], error: 'bad token' })
-    const chats = await tgDiscoverChats(token, liveReport)
+    const chats = await tgDiscoverChats(token, liveReport, tgDB(c))
     return c.json({
       configured: true,
       bot: { username: me.result.username, name: me.result.first_name },
@@ -610,9 +596,8 @@ api.get('/telegram/status', telegramStatus)
 api.post('/telegram/status', telegramStatus)
 
 // POST /api/telegram/notify { text, dedupe_key, known_chat_ids?: number[] }
-// Sends ONE message per subscribed chat. The client is responsible for the
-// once-only policy (dedupe_key persisted in localStorage); the server simply
-// refuses empty/oversized payloads and reports exactly who was reached.
+// D1 enforces one delivery per (dedupe_key, chat_id), across browser tabs and
+// Worker isolates. Client localStorage remains only a UI/cache optimization.
 api.post('/telegram/notify', async (c) => {
   const token = tgToken(c)
   if (!token) return c.json({ ok: false, error: 'telegram not configured (set TELEGRAM_BOT_TOKEN)' }, 503)
@@ -621,25 +606,46 @@ api.post('/telegram/notify', async (c) => {
   const text = String(body?.text || '').trim()
   if (!text) return bad(c, 'text required')
   if (text.length > 4000) return bad(c, 'text too long (max 4000 chars)')
+  const dedupeKey = String(body?.dedupe_key || '').trim()
+  if (!dedupeKey) return bad(c, 'dedupe_key required')
+  if (dedupeKey.length > 160) return bad(c, 'dedupe_key too long (max 160 chars)')
+  const db = tgDB(c)
   try {
-    const discovered = await tgDiscoverChats(token)
+    const discovered = await tgDiscoverChats(token, '', db)
     const known: number[] = Array.isArray(body?.known_chat_ids)
       ? body.known_chat_ids.filter((n: any) => Number.isFinite(n)).slice(0, 50) : []
     const ids = [...new Set([...discovered.map(ch => ch.id), ...known])]
     if (!ids.length) {
-      const me = await tgAPI(token, 'getMe')
+      const me = await telegramAPI(token, 'getMe')
       return c.json({
         ok: false, sent: 0, chats: [],
         error: 'no subscribers yet',
         hint: me.ok ? `Open Telegram, search @${me.result.username} and press START to subscribe.` : 'bot unreachable'
       })
     }
-    const results = await Promise.all(ids.map(id =>
-      tgAPI(token, 'sendMessage', { chat_id: id, text, parse_mode: 'HTML', disable_web_page_preview: true })
-        .then(r => ({ id, ok: !!r.ok, error: r.ok ? null : r.description }))
-        .catch(e => ({ id, ok: false, error: String(e?.message || e) }))))
-    const sentTo = results.filter(r => r.ok).map(r => r.id)
-    return c.json({ ok: sentTo.length > 0, sent: sentTo.length, chats: sentTo, failed: results.filter(r => !r.ok) })
+    const results = await Promise.all(ids.map(async id => {
+      if (!await claimTelegramDelivery(db, dedupeKey, id))
+        return { id, ok: true, duplicate: true, error: null }
+      try {
+        const r = await telegramAPI(token, 'sendMessage', {
+          chat_id: id, text, parse_mode: 'HTML', disable_web_page_preview: true
+        })
+        if (!r.ok) await releaseTelegramDelivery(db, dedupeKey, id)
+        return { id, ok: !!r.ok, duplicate: false, error: r.ok ? null : r.description }
+      } catch (e: any) {
+        await releaseTelegramDelivery(db, dedupeKey, id)
+        return { id, ok: false, duplicate: false, error: String(e?.message || e) }
+      }
+    }))
+    const sentTo = results.filter(r => r.ok && !r.duplicate).map(r => r.id)
+    const duplicateTo = results.filter(r => r.duplicate).map(r => r.id)
+    return c.json({
+      ok: sentTo.length > 0 || duplicateTo.length > 0,
+      sent: sentTo.length,
+      duplicates_skipped: duplicateTo.length,
+      chats: sentTo,
+      failed: results.filter(r => !r.ok)
+    })
   } catch (e: any) {
     return c.json({ ok: false, error: String(e?.message || e) }, 502)
   }
