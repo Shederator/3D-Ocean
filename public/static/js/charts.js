@@ -803,7 +803,7 @@ export function drawRiskStrip(canvas, risk, ticks, current, { height = 92 } = {}
  * drawn as basin-coloured markers along the top so the year-conditioned
  * curve can be judged against what really formed that year.
  */
-export function drawProbStrip(canvas, prob, obs, current, { height = 78, yearEvents = null } = {}) {
+export function drawProbStrip(canvas, prob, obs, current, { height = 78, yearEvents = null, climo = null } = {}) {
   const { ctx, w, h } = setupCanvas(canvas, height);
   const padL = 26, padR = 4;
   const plotY = 5, plotH = h - 24;
@@ -811,7 +811,7 @@ export function drawProbStrip(canvas, prob, obs, current, { height = 78, yearEve
   const X = p => padL + (p / 72) * (w - padL - padR);
   ctx.font = FONT;
 
-  const vmax = Math.max(0.25, ...prob, ...(obs || []));
+  const vmax = Math.max(0.25, ...prob, ...(obs || []), ...(climo || []));
   const Yr = v => plotY + plotH * (1 - Math.min(1, v / vmax));
 
   // month axis
@@ -841,6 +841,21 @@ export function drawProbStrip(canvas, prob, obs, current, { height = 78, yearEve
       if (obs[p] <= 0) continue;
       ctx.beginPath(); ctx.arc(X(p), Yr(obs[p]), 1.6, 0, 7); ctx.fill();
     }
+  }
+
+  // multi-year climatology reference — dashed line (the year-conditioned
+  // curve's departure from it IS the year signal)
+  if (climo) {
+    ctx.save();
+    ctx.setLineDash([3, 3]);
+    ctx.strokeStyle = 'rgba(255,255,255,0.30)'; ctx.lineWidth = 1;
+    ctx.beginPath();
+    for (let p = 0; p < 73; p++) {
+      const x = X(p), y = Yr(climo[p]);
+      p ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
+    }
+    ctx.stroke();
+    ctx.restore();
   }
 
   // calibrated probability — filled curve

@@ -587,12 +587,14 @@ export const Hazard = {
     try {
       const covB = yearCovariates('bob', TIME.viewYear, idx);
       const covA = yearCovariates('as', TIME.viewYear, idx);
-      const f = (v, d = 2) => (v == null ? '—' : (v >= 0 ? '+' : '') + v.toFixed(d));
+      const f = (v, d = 2, suf = '') => (v == null ? 'n/a' : (v >= 0 ? '+' : '') + v.toFixed(d) + suf);
+      const partial = covB.dmi == null || !covB.ogpStaged;
       yrCovHTML = `
       <div class="hz-bt-note" style="margin-top:4px">
         ${TIME.viewYear} conditioning (${covB.season}): DMI ${f(covB.dmi)} · ONI ${f(covB.oni)} ·
-        OGP anom BoB ${f(covB.ogpAnom, 1)}σ / AS ${f(covA.ogpAnom, 1)}σ →
+        OGP anom BoB ${f(covB.ogpAnom, 1, 'σ')} / AS ${f(covA.ogpAnom, 1, 'σ')} →
         ×${covB.multiplier.toFixed(2)} BoB · ×${covA.multiplier.toFixed(2)} AS
+        · dashed = multi-year climatology${partial ? '<br>⚠ some covariates unpublished for this year — the forecast falls back toward climatology' : ''}
       </div>`;
     } catch { /* provenance is cosmetic */ }
 
@@ -699,7 +701,7 @@ export const Hazard = {
       const cv = document.getElementById('hz-risk-strip');
       if (!cv) return;
       const strip = annualRiskStrip();
-      drawProbStrip(cv, strip.risk, strip.obs, idx, { yearEvents: strip.yearEvents });
+      drawProbStrip(cv, strip.risk, strip.obs, idx, { yearEvents: strip.yearEvents, climo: strip.climo });
       cv.onclick = e => {
         const r = cv.getBoundingClientRect();
         const p = Math.round((e.clientX - r.left) / r.width * 72);

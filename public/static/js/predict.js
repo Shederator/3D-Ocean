@@ -683,11 +683,13 @@ export function yearMultiplier(basinId, year, pentadIdx) {
 /** Covariate values used at (basin, year, pentad) — for the UI provenance. */
 export function yearCovariates(basinId, year, pentadIdx) {
   const s = yrSeasonOf(pentadIdx);
+  const staged = !!(YEAR_OGP && YEAR_OGP.years[year]);
   return {
     season: s.id,
     dmi: CLIMATE ? idxSeasonMean(CLIMATE.dmi[String(year)], s) : null,
     oni: CLIMATE ? idxSeasonMean(CLIMATE.oni[String(year)], s) : null,
-    ogpAnom: ogpSeasonAnom(basinId, year, s),
+    ogpAnom: staged ? ogpSeasonAnom(basinId, year, s) : null,
+    ogpStaged: staged,
     multiplier: yearMultiplier(basinId, year, pentadIdx)
   };
 }
@@ -861,17 +863,23 @@ let _stripYear = null;
 export function annualRiskStrip() {
   const vy = TIME.viewYear;
   if (_strip && _stripYear === vy) return _strip;
+  const cal = genesisCalibration();
   const risk = new Float32Array(73);
+  const climo = new Float32Array(73);          // multiplier-free baseline (dashed reference)
   const byBasin = {};
   for (const b of BASINS) byBasin[b.id] = new Float32Array(73);
   for (let p = 0; p < 73; p++) {
-    let hi = 0;
+    let hi = 0, hiC = 0;
     for (const b of BASINS) {
-      const v = genesisProb(b.id, p, vy);
+      const base = cal[b.id]
+        ? blendProb(cal[b.id].curve, ogpBasinPeak(b, p).peak, cal[b.id].rate[p]) : 0;
+      const v = clamp(base * yearMultiplier(b.id, vy, p), 0, 0.95);
       byBasin[b.id][p] = v;
       if (v > hi) hi = v;
+      if (base > hiC) hiC = base;
     }
     risk[p] = hi;
+    climo[p] = hiC;
   }
   // observed multi-year formation histogram (context row)
   const years = GEN_YEARS[1] - GEN_YEARS[0] + 1;
@@ -881,7 +889,7 @@ export function annualRiskStrip() {
   const yearEvents = GENESIS
     .filter(e => e.season === vy)
     .map(e => ({ pentad: e.pentad, basin: e.basin, name: e.name || e.sid || '' }));
-  _strip = { risk, byBasin, obs, yearEvents, year: vy, ticks: [] };
+  _strip = { risk, climo, byBasin, obs, yearEvents, year: vy, ticks: [] };
   _stripYear = vy;
   return _strip;
 }
