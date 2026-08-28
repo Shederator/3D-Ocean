@@ -1,6 +1,6 @@
 {
  "schema": "varuna.years.v2",
- "generated": "2026-08-28T12:36:52Z",
+ "generated": "2026-08-28T12:56:37Z",
  "note": "per-year packs: GODAS T/S/u/v + ESA OC-CCI chl + archived observations. O2 stays WOA23 climatology (no per-year product). The base pack (../) is the live/current view.",
  "coverage": {
   "minYear": 1998,
@@ -8,6 +8,114 @@
   "source": "NCEP GODAS + ESA OC-CCI v6.0"
  },
  "years": [
+  {
+   "year": 1998,
+   "monthsReal": 12,
+   "fields": [
+    "sal",
+    "temp",
+    "u",
+    "v",
+    "chl"
+   ],
+   "bytes": 4667647
+  },
+  {
+   "year": 1999,
+   "monthsReal": 12,
+   "fields": [
+    "sal",
+    "temp",
+    "u",
+    "v",
+    "chl"
+   ],
+   "bytes": 4677894
+  },
+  {
+   "year": 2000,
+   "monthsReal": 12,
+   "fields": [
+    "sal",
+    "temp",
+    "u",
+    "v",
+    "chl"
+   ],
+   "bytes": 4707819
+  },
+  {
+   "year": 2001,
+   "monthsReal": 12,
+   "fields": [
+    "sal",
+    "temp",
+    "u",
+    "v",
+    "chl"
+   ],
+   "bytes": 4657567
+  },
+  {
+   "year": 2002,
+   "monthsReal": 12,
+   "fields": [
+    "sal",
+    "temp",
+    "u",
+    "v",
+    "chl"
+   ],
+   "bytes": 4724052
+  },
+  {
+   "year": 2003,
+   "monthsReal": 12,
+   "fields": [
+    "sal",
+    "temp",
+    "u",
+    "v",
+    "chl"
+   ],
+   "bytes": 4649745
+  },
+  {
+   "year": 2004,
+   "monthsReal": 12,
+   "fields": [
+    "sal",
+    "temp",
+    "u",
+    "v",
+    "chl"
+   ],
+   "bytes": 4636650
+  },
+  {
+   "year": 2005,
+   "monthsReal": 12,
+   "fields": [
+    "sal",
+    "temp",
+    "u",
+    "v",
+    "chl"
+   ],
+   "bytes": 4644009
+  },
+  {
+   "year": 2006,
+   "monthsReal": 12,
+   "fields": [
+    "sal",
+    "temp",
+    "u",
+    "v",
+    "chl"
+   ],
+   "bytes": 4668684
+  },
   {
    "year": 2007,
    "monthsReal": 12,
@@ -166,7 +274,7 @@
    "obs": {
     "argo": 440,
     "gliders": 0,
-    "moorings": 0,
+    "moorings": 15,
     "ctd": 23
    }
   },
@@ -180,7 +288,13 @@
     "v",
     "chl"
    ],
-   "bytes": 4640713
+   "bytes": 4640713,
+   "obs": {
+    "argo": 454,
+    "gliders": 0,
+    "moorings": 15,
+    "ctd": 0
+   }
   },
   {
    "year": 2021,
@@ -192,7 +306,13 @@
     "v",
     "chl"
    ],
-   "bytes": 4662464
+   "bytes": 4662464,
+   "obs": {
+    "argo": 373,
+    "gliders": 0,
+    "moorings": 8,
+    "ctd": 0
+   }
   },
   {
    "year": 2022,
@@ -204,7 +324,13 @@
     "v",
     "chl"
    ],
-   "bytes": 4627090
+   "bytes": 4627090,
+   "obs": {
+    "argo": 337,
+    "gliders": 0,
+    "moorings": 2,
+    "ctd": 0
+   }
   },
   {
    "year": 2023,
