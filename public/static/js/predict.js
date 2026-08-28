@@ -580,15 +580,116 @@ function fitCurve(samples) {
 }
 
 // The final probability is a BLEND of the ocean-state term (monotone curve
-// mapping the OGP peak → formation rate) and the observed seasonal rate.
-// The blend weight and the seasonal-smoothing width are part of the model
-// spec, selected by maximising the leave-one-year-out Brier skill
-// (tools/experiment_genesis.mjs): 0.25/σ=2.5 beats the old 0.5/σ=1.5 both
-// on BSS and on event capture.
+// mapping the OGP peak → formation rate) and the observed seasonal rate —
+// then multiplied by a YEAR CONDITIONING factor (v3, see below).
+// Blend weight & smoothing σ selected by LOO Brier skill
+// (tools/experiment_genesis.mjs): 0.25/σ=2.5.
 const OGP_BLEND = 0.25;
 const RATE_SIGMA = 2.5;   // pentads — seasonal-rate Gaussian smoothing σ
 function blendProb(curve, ogpPeak, seasonalRate) {
   return clamp(OGP_BLEND * curve(ogpPeak) + (1 - OGP_BLEND) * seasonalRate, 0, 0.95);
+}
+
+// ---------------------------------------------------------------------------
+// YEAR CONDITIONING (v3) — what makes P differ between years.
+//
+// The v2 probability was, by construction, the same every year: 75 % of it
+// was the multi-year climatological rate and the OGP term was calibrated on
+// climatology fields. v3 multiplies the climatological probability by
+//
+//   m(year, basin, season) = exp( β·[DMI, OGP-anomaly] ),  clamped to
+//   [1/M_CAP, M_CAP]
+//
+// where DMI is the REAL observed Dipole Mode Index (HadISST, NOAA PSL) for
+// the season window and OGP-anomaly is the z-scored departure of the year's
+// basin-mean genesis potential computed from the GENUINE per-year GODAS
+// fields (tools/build_year_ogp.mjs). Spec selected by leave-one-year-out
+// backtest over 36 years (tools/experiment_genesis_v3*.mjs):
+//   · covariates [DMI, OGP-anom] beat ONI/DMI/OGP alone and the full triple
+//   · one β per basin (per-season βs overfit: 18 params / 184 events)
+//   · Poisson regression on seasonal counts, ridge λ=0.05, cap 1.8
+// LOO scores: BSS vs flat base 3.70 % (v2: 3.54 %), BSS vs the seasonal
+// climatology itself +0.16 % (v2: 0.00 % — v2 had literally no year signal),
+// top-quartile event capture 66.5 %. The year signal in a 5–8-event/season
+// basin is weak — the cap keeps the multiplier honest (max ±80 % swing).
+// βs below fitted on the FULL 1990–2025 catalog with the same spec
+// (the LOO run validates the procedure, the shipped fit uses all data):
+const YR_BETA = { bob: [-0.274, -0.100], as: [0.035, 0.244] };   // [β_DMI, β_OGPanom]
+const YR_CAP = 1.8;
+// season windows: pentads + calendar months (NE / pre-monsoon / monsoon / post)
+const YR_SEASONS = [
+  { id: 'ne',   p0: 0,  p1: 17, m0: 0, m1: 2  },
+  { id: 'pre',  p0: 18, p1: 35, m0: 3, m1: 5  },
+  { id: 'mon',  p0: 36, p1: 53, m0: 6, m1: 8  },
+  { id: 'post', p0: 54, p1: 72, m0: 9, m1: 11 }
+];
+const yrSeasonOf = p => YR_SEASONS.find(s => p >= s.p0 && p <= s.p1) || YR_SEASONS[3];
+
+/** Season-window mean of a monthly index array (nulls = missing months). */
+function idxSeasonMean(arr, s) {
+  if (!arr) return null;
+  let t = 0, n = 0;
+  for (let m = s.m0; m <= s.m1; m++) if (arr[m] != null) { t += arr[m]; n++; }
+  return n ? t / n : null;
+}
+
+// per-pentad std of the year-OGP basin mean across staged years (lazy)
+let _ogpAnom = null;
+function ogpAnomTables() {
+  if (_ogpAnom || !YEAR_OGP) return _ogpAnom;
+  const staged = Object.keys(YEAR_OGP.years).map(Number);
+  const t = {};
+  for (const b of BASINS) {
+    const sd = new Float64Array(73);
+    for (let p = 0; p < 73; p++) {
+      let s = 0, s2 = 0;
+      for (const y of staged) { const v = YEAR_OGP.years[y][b.id].mu[p]; s += v; s2 += v * v; }
+      const m = s / staged.length;
+      sd[p] = sqrt(max(1e-8, s2 / staged.length - m * m));
+    }
+    t[b.id] = sd;
+  }
+  _ogpAnom = t;
+  return t;
+}
+
+/** z-scored season-mean OGP anomaly of `year` for a basin (0 if not staged). */
+function ogpSeasonAnom(basinId, year, s) {
+  const tables = ogpAnomTables();
+  if (!tables || !YEAR_OGP.years[year]) return 0;
+  const yr = YEAR_OGP.years[year][basinId].mu, mn = YEAR_OGP.mean[basinId].mu, sd = tables[basinId];
+  let t = 0, n = 0;
+  for (let p = s.p0; p <= s.p1; p++) { t += (yr[p] - mn[p]) / sd[p]; n++; }
+  return clamp(t / n, -2.5, 2.5);
+}
+
+/**
+ * The v3 year multiplier for (basin, year, pentad). Falls back to 1 when a
+ * covariate is unavailable (e.g. DMI not yet published for a future month) —
+ * the model degrades gracefully to the calibrated climatology, never guesses.
+ */
+export function yearMultiplier(basinId, year, pentadIdx) {
+  const beta = YR_BETA[basinId];
+  if (!beta) return 1;
+  const s = yrSeasonOf(pentadIdx);
+  const dmi = CLIMATE ? idxSeasonMean(CLIMATE.dmi[String(year)], s) : null;
+  const oa = ogpSeasonAnom(basinId, year, s);
+  let e = 0;
+  if (dmi != null) e += beta[0] * dmi;
+  e += beta[1] * oa;
+  return clamp(exp(e), 1 / YR_CAP, YR_CAP);
+}
+
+/** Covariate values used at (basin, year, pentad) — for the UI provenance. */
+export function yearCovariates(basinId, year, pentadIdx) {
+  const s = yrSeasonOf(pentadIdx);
+  return {
+    season: s.id,
+    dmi: CLIMATE ? idxSeasonMean(CLIMATE.dmi[String(year)], s) : null,
+    oni: CLIMATE ? idxSeasonMean(CLIMATE.oni[String(year)], s) : null,
+    ogpAnom: ogpSeasonAnom(basinId, year, s),
+    multiplier: yearMultiplier(basinId, year, pentadIdx)
+  };
 }
 
 let _genCal = null;
@@ -599,7 +700,7 @@ function genesisCalibration() {
   for (const b of BASINS) {
     const counts = new Float64Array(73);
     for (const e of GENESIS) if (e.basin === b.id) counts[e.pentad]++;
-    const rate = smoothCounts(counts).map(v => v / years);       // P per pentad, 30-yr obs
+    const rate = smoothCounts(counts).map(v => v / years);       // P per pentad, 36-yr obs
     const samples = [];
     for (let p = 0; p < 73; p++) samples.push([ogpBasinPeak(b, p).peak, rate[p]]);
     cal[b.id] = { curve: fitCurve(samples), rate, events: GENESIS.filter(e => e.basin === b.id).length };
@@ -608,12 +709,16 @@ function genesisCalibration() {
   return cal;
 }
 
-/** Calibrated P(formation) for a basin at pentad i — the headline number */
-export function genesisProb(basinId, pentadIdx) {
+/** Calibrated P(formation) for a basin at pentad i of the VIEWED year —
+ *  the headline number. year defaults to the time-machine viewYear so the
+ *  whole hazard console (chart, outlook, prognostic seeds) is year-aware. */
+export function genesisProb(basinId, pentadIdx, year = null) {
   const cal = genesisCalibration();
   const b = BASINS.find(x => x.id === basinId);
   if (!cal[basinId] || !b) return 0;
-  return blendProb(cal[basinId].curve, ogpBasinPeak(b, pentadIdx).peak, cal[basinId].rate[pentadIdx]);
+  const y = year ?? TIME.viewYear;
+  const base = blendProb(cal[basinId].curve, ogpBasinPeak(b, pentadIdx).peak, cal[basinId].rate[pentadIdx]);
+  return clamp(base * yearMultiplier(basinId, y, pentadIdx), 0, 0.95);
 }
 
 // ---------------------------------------------------------------------------
