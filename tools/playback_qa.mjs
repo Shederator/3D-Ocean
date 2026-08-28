@@ -1,14 +1,12 @@
 // Headless end-to-end QA: real-data boot, playback-driven platform movement,
 // every variable + anomaly sampling real values at the selected time.
-import puppeteer from 'puppeteer';
+import { chromium } from 'playwright';
 
 const URL = process.env.QA_URL || 'http://localhost:3000';
-const browser = await puppeteer.launch({
-  headless: 'new',
-  args: ['--no-sandbox', '--use-gl=swiftshader', '--enable-unsafe-swiftshader']
+const browser = await chromium.launch({
+  args: ['--no-sandbox', '--use-gl=swiftshader', '--enable-unsafe-swiftshader', '--disable-dev-shm-usage']
 });
-const page = await browser.newPage();
-await page.setViewport({ width: 1500, height: 900 });
+const page = await browser.newPage({ viewport: { width: 1500, height: 900 } });
 const errors = [];
 page.on('pageerror', e => errors.push('pageerror: ' + e.message));
 page.on('console', m => { if (m.type() === 'error' && !m.text().includes('502')) errors.push('console: ' + m.text()); });
@@ -43,11 +41,11 @@ const r = await page.evaluate(async () => {
   ok('argo movement histories', argosWithFixes.length > 250, `${argosWithFixes.length} floats with >3 real fixes`);
   actions.setTimeIndex(10);
   const pos10 = argosWithFixes.slice(0, 60).map(f => {
-    const g = Markers.byId[f.id]; return [g.position.x, g.position.z];
+    const g = Markers.byId[f.id]; return [g.x, g.z];
   });
   actions.setTimeIndex(60);
   const pos60 = argosWithFixes.slice(0, 60).map(f => {
-    const g = Markers.byId[f.id]; return [g.position.x, g.position.z];
+    const g = Markers.byId[f.id]; return [g.x, g.z];
   });
   let moved = 0;
   for (let i = 0; i < pos10.length; i++) {
@@ -61,10 +59,10 @@ const r = await page.evaluate(async () => {
   const fut1 = Math.min(72, om.TIME.nowIndex + 5), fut2 = 72;
   if (fut1 < fut2) {
     actions.setTimeIndex(fut1);
-    const pf1 = argosWithFixes.slice(0, 60).map(f => { const g = Markers.byId[f.id]; return [g.position.x, g.position.z]; });
+    const pf1 = argosWithFixes.slice(0, 60).map(f => { const g = Markers.byId[f.id]; return [g.x, g.z]; });
     const heldF = argosWithFixes.slice(0, 60).every(f => f._playback?.held === 'future');
     actions.setTimeIndex(fut2);
-    const pf2 = argosWithFixes.slice(0, 60).map(f => { const g = Markers.byId[f.id]; return [g.position.x, g.position.z]; });
+    const pf2 = argosWithFixes.slice(0, 60).map(f => { const g = Markers.byId[f.id]; return [g.x, g.z]; });
     let movedFut = 0;
     for (let i = 0; i < pf1.length; i++)
       if (Math.hypot(pf1[i][0] - pf2[i][0], pf1[i][1] - pf2[i][1]) > 1e-6) movedFut++;
