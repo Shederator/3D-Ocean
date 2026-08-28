@@ -10,7 +10,8 @@
 import {
   VARIABLES, VAR_INDEX, TIME, MONTHS, MONTHS_FULL, MONTH_SPANS, SEASONS,
   timeOfStep, endOfStep, seasonOfStep, tNorm, stepPhase,
-  fieldValue, fieldSampleJS, tempF, salF, ANOM_PALETTE
+  fieldValue, fieldSampleJS, tempF, salF, ANOM_PALETTE,
+  YEARS, isCurrentYearView, REAL, loadYearsIndex, prefetchYear, yearStaged
 } from './ocean-model.js';
 import { PALETTES, cmapCSS, drawColorbar } from './colormaps.js';
 import { Bathy, PLACES } from './bathy.js';
@@ -200,6 +201,14 @@ export function buildUI(state, actions) {
       <button id="tl-play" title="Play the annual cycle (Space)"><i class="fa-solid fa-play" id="tl-play-ic"></i></button>
       <button class="tp-btn" id="tl-end" title="Jump to 31 December"><i class="fa-solid fa-forward-step"></i></button>
       <div id="tl-date" title="Pentad shown in the scene">—</div>
+      <div id="yr-wrap">
+        <button id="yr-btn" title="Time machine — view any archived year (real GODAS / ESA-CCI / Argo data)" aria-haspopup="listbox" aria-expanded="false">
+          <i class="fa-solid fa-clock-rotate-left"></i>
+          <span id="yr-label">${TIME.year}</span>
+          <i class="fa-solid fa-chevron-up yr-chev"></i>
+        </button>
+        <div id="yr-menu" role="listbox" aria-label="Year"></div>
+      </div>
     </div>
 
     <div id="dock-timeline">
@@ -555,6 +564,86 @@ export function buildUI(state, actions) {
   outlookShade.style.left = `${TIME.nowIndex / (TIME.steps - 1) * 100}%`;
   scrub.appendChild(outlookShade);
 
+  // ================================================== YEAR SELECTOR (archive)
+  // The "time machine": every listed year is a REAL per-year data pack
+  // (GODAS reanalysis + ESA OC-CCI chlorophyll + that year's Argo/RAMA/CTD
+  // fleet). The current year stays the live analysis + outlook view.
+  const yrBtn = $('yr-btn'), yrMenu = $('yr-menu'), yrLabel = $('yr-label');
+  const buildYearMenu = () => {
+    // Staged archive packs (downloadable now) keyed by year …
+    const staged = new Map((YEARS.list || [])
+      .map(e => (typeof e === 'number' ? { year: e } : e))
+      .map(e => [e.year, e]));
+    // … projected over the FULL supported range (index.json `coverage`, or a
+    // sane fallback until it loads). Every year is listed; years the pipeline
+    // hasn't published yet render as "staging" and stay non-clickable.
+    const cov = YEARS.coverage || { minYear: 1998, maxYear: TIME.year - 1 };
+    const item = (y, sub, active, cls = '') => `
+      <button class="yr-item${active ? ' active' : ''}${cls}" role="option"
+              aria-selected="${active}" data-year="${y}" ${cls ? 'disabled' : ''}>
+        <span class="yr-y">${y}</span><span class="yr-sub">${sub}</span>
+      </button>`;
+    let html = item(TIME.year, 'live · analysis + outlook', TIME.viewYear === TIME.year);
+    for (let y = cov.maxYear; y >= cov.minYear; y--) {
+      if (y === TIME.year) continue;
+      const e = staged.get(y);
+      html += e
+        ? item(y, e.monthsReal && e.monthsReal < 12
+            ? `archive · ${e.monthsReal} months` : 'archive · full year',
+            TIME.viewYear === y)
+        : item(y, 'archive · staging…', false, ' pending');
+    }
+    yrMenu.innerHTML = html;
+  };
+  const closeYearMenu = () => {
+    yrMenu.classList.remove('open');
+    yrBtn.setAttribute('aria-expanded', 'false');
+  };
+  yrBtn.onclick = e => {
+    e.stopPropagation();
+    buildYearMenu();
+    const open = yrMenu.classList.toggle('open');
+    yrBtn.setAttribute('aria-expanded', String(open));
+    // The pipeline stages years incrementally — re-check the index every time
+    // the menu opens so newly published years appear without a page reload.
+    if (open) loadYearsIndex('/static/data/real', true).then(() => {
+      if (yrMenu.classList.contains('open')) buildYearMenu();
+    }).catch(() => {});
+  };
+  yrMenu.addEventListener('click', e => {
+    const b = e.target.closest('.yr-item');
+    if (!b || b.disabled) return;
+    closeYearMenu();
+    actions.setYear(+b.dataset.year);
+  });
+  // Hover = intent: start streaming that year's pack immediately so the click
+  // lands on an already-decoded (or at least in-flight) pack — feels instant.
+  yrMenu.addEventListener('pointerover', e => {
+    const b = e.target.closest('.yr-item');
+    if (b && !b.disabled) prefetchYear(+b.dataset.year);
+  });
+  addEventListener('pointerdown', e => {
+    if (!e.target.closest('#yr-wrap')) closeYearMenu();
+  });
+
+  // Year-dependent chrome refresh — called by actions.setYear when the swap
+  // lands, and once at build time. In an archive year every pentad is an
+  // analysis of real data, so the today-tick and outlook shading disappear.
+  UI.refreshYearUI = () => {
+    const live = isCurrentYearView();
+    yrLabel.textContent = TIME.viewYear;
+    yrBtn.classList.toggle('archive', !live);
+    yrBtn.classList.toggle('loading', !!state.yearLoading);
+    nowTick.style.display = live ? '' : 'none';
+    outlookShade.style.display = live ? '' : 'none';
+    const mr = !live && REAL.meta && REAL.meta.monthsReal;
+    yrBtn.title = live
+      ? 'Time machine — view any archived year (real GODAS / ESA-CCI / Argo data)'
+      : `Viewing the ${TIME.viewYear} archive${mr && mr < 12 ? ` (${mr} months of real data)` : ''} — click to change year`;
+    if (yrMenu.classList.contains('open')) buildYearMenu();
+  };
+  UI.refreshYearUI();
+
   // Transport --------------------------------------------------------------
   $('tl-play').onclick = () => actions.togglePlay();
   $('tl-start').onclick = () => actions.setTimeIndex(0);
@@ -650,6 +739,7 @@ export function buildUI(state, actions) {
     const p = new URLSearchParams({
       v: state.varId, m: state.mode, d: Math.round(state.depth), t: state.timeIdx,
       p: state.palette, a: state.anomaly ? 1 : 0,
+      ...(isCurrentYearView() ? {} : { y: TIME.viewYear }),
       ...($('hazard-panel').classList.contains('open') ? { hz: 1 } : {})
     });
     const url = `${location.origin}${location.pathname}#${p}`;
@@ -762,7 +852,10 @@ export function refreshVariableUI(UI) {
   const { state } = UI;
   const v = VARIABLES[VAR_INDEX[state.varId]];
   document.querySelectorAll('.var-chip').forEach(b => b.classList.toggle('active', b.dataset.var === state.varId));
-  UI.$('lg-title').innerHTML = `${state.anomaly ? v.name + ' anomaly' : v.name} <em>· ${v.unit}</em>`;
+  // Honesty label: archive years have no per-year O2 product — the app reuses
+  // the WOA23 climatology for dissolved oxygen and says so in the legend.
+  const oxyClim = state.varId === 'oxy' && !isCurrentYearView() ? ' · WOA23 climatology (no per-year O₂ product)' : '';
+  UI.$('lg-title').innerHTML = `${state.anomaly ? v.name + ' anomaly' : v.name} <em>· ${v.unit}${oxyClim}</em>`;
   UI.$('iso-label').textContent = `${v.short} isosurface`;
   refreshColorbar(UI);
   refreshIso(UI);

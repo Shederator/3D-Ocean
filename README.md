@@ -34,6 +34,15 @@
 | Analysis extras | Interactive colorbar editing, domain statistics, float/region search |
 | Guidance | 12-step guided tour (incl. analysis & hazards), compass, place labels with distance fade |
 
+## Time Machine (per-year archive)
+- **Year selector** in the bottom dock — switch the whole platform to any archived year (2019 onward as packs are staged).
+- Every archive year is **genuine per-year data**: NCEP GODAS reanalysis (T/S/u/v, PSL THREDDS), ESA OC-CCI v6.0 chlorophyll (OceanWatch ERDDAP), and that year's real Argo/glider/RAMA/CTD fleet (Ifremer/IOOS/OSMC/CCHDO). O₂ honestly stays WOA23 climatology — no per-year gridded product exists.
+- Year switching propagates to **everything**: GPU field textures, 73-pentad playback, instrument drift/profiles, hazard console (field caches invalidated, that season's IBTrACS storms emphasised), advisories, analytics, share links (`#y=2021`), and the REST API (`year=` param).
+- Telegram alerts stay **pinned to the live current year** — archive views never send.
+- Decoded year packs are cached in memory (revisit = instant); packs are ~4.6 MB int8+gzip each.
+- Pipeline: `python3 tools/build_year_data.py 2019-2026 all` (anti-fake guard refuses to pack a constant/broken fetch; partial years record `monthsReal`).
+- API: `GET /api/years`, plus `year=` on `/api/point`, `/api/section`, `/api/area-stats`, `/api/timeseries`, `/api/hazards/tchp`.
+
 ## URLs
 - **Local dev**: http://localhost:3000 (PM2 → `wrangler pages dev dist`)
 - **Public sandbox URL**: obtained via GetServiceUrl (1-hour sandbox lifetime)
@@ -86,6 +95,55 @@ All time windows are **relative to the wall clock** (`days_ago(n)`) — nothing 
 - `public/static/data/samples/argo_profile_real_2902264.json` — genuine **Ifremer ERDDAP Argo** tabledap response (float 2902264) documenting the observation ingestion schema
 - `public/static/data/samples/ibtracs_ni_real_tracks.json` — 47 genuine **NOAA NCEI IBTrACS v04r01** North-Indian-basin cyclone tracks (2019–2024) with wind/pressure/R34/RMW per fix — the prediction engine's steering climatology + track/intensity backtest set
 - `public/static/data/samples/ibtracs_ni_genesis_1995_2024.json` — 176 genuine **IBTrACS v04r01** genesis events (first fix ≥ 34 kt, 1995–2024) — calibrates the formation-probability curve and the leave-one-year-out genesis backtest (both regenerable via `tools/build_ibtracs.py`)
+
+## Time Machine (per-year archive, 1998 → present)
+The year selector (bottom dock, next to the date chip) switches the ENTIRE
+platform — fields, particles, fleet, hazards, advisories — to any archived year.
+
+**End-to-end architecture (who does what):**
+```
+SCIENTIFIC SOURCES (public, slow, no CORS — unusable from a browser)
+  NCEP GODAS reanalysis · ESA OC-CCI v6.0 chl · Ifremer Argo GDAC
+  OSMC GTS mirror (RAMA) · CCHDO/GO-SHIP · IOOS Glider DAC
+        │  ONE-TIME harvest+regrid: tools/build_year_data.py (build time only)
+        ▼
+STATIC YEAR PACKS   public/static/data/real/years/<year>/
+  {temp,sal,u,v,chl}.i8.bin.gz  (~4.5 MB/yr, int8-block v3 encoding)
+  observations.json             (that year's real fleet + genuine drift tracks)
+  index.json                    (staged years + supported coverage range)
+        │  npm run build → dist/ → deploy
+        ▼
+CLOUDFLARE PAGES (the only "backend" — 100% owner-controlled)
+  ① edge CDN serves the immutable year packs (cache-forever)
+  ② one Worker (src/api.ts) proxies the LIVE feed for the current year only
+        ▼
+BROWSER   decodes packs natively (DecompressionStream), swaps samplers +
+          GPU textures in place; in-memory pack cache + hover/neighbour
+          prefetch make revisits instant
+```
+
+**Why the app doesn't fetch from the sources directly:** the upstream servers
+take minutes per year (OSMC's full-year scan times out at 150 s+), send no
+CORS headers, and Workers get ~30 ms CPU — regridding netCDF there is
+impossible. Past ocean state is immutable, so harvest-once → CDN is both the
+fastest and the politest architecture. Only the CURRENT year needs freshness,
+and it has it: the shipped snapshot boots instantly, then `liveSync()` polls
+the Worker every 15 min and merges new float fixes into the map.
+
+**Frontend behaviour:** the dropdown lists EVERY supported year (coverage
+1998→last full year). Staged years are clickable; un-staged ones show
+"staging…" and unlock automatically (2-min index re-poll). Archive fleets
+publish progressively — Argo lands first, moorings/CTD/gliders enrich the file
+in place (`partial` flag) and a 45-s self-heal poller pops them onto the map
+as they arrive. Honesty rules: O₂ has no per-year product, so archive years
+reuse WOA23 climatology and the provenance says so; partial years record
+`monthsReal`.
+
+**Staging a new year** (e.g. when 2026 closes):
+```bash
+python3 tools/build_year_data.py 2026 all   # fields + observations + index
+npm run build && <deploy>                    # packs ship with the site
+```
 
 ## Data Architecture
 - **Gridded fields**: real climatology atlases — NOAA **WOA23** (T/S/O₂), NCEP **GODAS** (currents), NASA **MODIS-Aqua** (chlorophyll) — pentad-interpolated in JS (`ocean-model.js`) and GLSL, kept strictly in sync
@@ -145,7 +203,38 @@ node tools/playback_qa.mjs
 - **Platform**: Cloudflare Pages (Worker serves the REST API, no bindings needed)
 - **Status**: ✅ Active in sandbox
 - **Tech Stack**: Hono + TypeScript + Three.js + TailwindCSS-free custom dark UI
-- **Last Updated**: 2026-08-27 (new Telegram subscribers receive the current live report directly; Telegram formatting rebuilt with blockquote sections + bolded key facts; Hazards/Advisories/Analytics panels trimmed to minimal text; bot token built in)
+- **Last Updated**: 2026-08-28 (time machine: 28 archive years staged 1998–2025)
+
+### End-to-end deploy guide
+```bash
+# 0) prerequisites: node 18+, the repo, and (optionally) python3+numpy+netCDF4
+#    if you want to (re)stage year packs
+git clone https://github.com/Shederator/3D-Ocean.git && cd 3D-Ocean
+npm install
+
+# 1) (optional) stage/refresh archive years — one-time, results are committed
+python3 tools/build_year_data.py 2025-1998 fields   # ~2 min/year
+python3 tools/build_year_data.py 2025-1998 obs      # Argo publishes first
+
+# 2) build the deployable site (static assets + Worker)
+npm run build                                        # → dist/
+
+# 3) deploy — two equivalent paths:
+# (a) YOUR Cloudflare account (full control, custom domains, your quota):
+npx wrangler login                                   # or CLOUDFLARE_API_TOKEN
+npx wrangler pages project create varuna --production-branch main   # once
+npx wrangler pages deploy dist --project-name varuna
+
+# (b) Genspark-hosted deploy (no Cloudflare account needed):
+#     use the Deploy tab in the Genspark project — it publishes the same dist/
+
+# 4) verify
+curl https://<your-site>/static/data/real/years/index.json   # 28 years
+curl https://<your-site>/api/live/observations               # live feed proxy
+```
+No database, no cron, no secrets required. The only moving part is the live
+GTS proxy in the Worker; everything else is immutable static files. To update
+data later: re-run step 1 for the year(s) you want, rebuild, redeploy.
 
 ## Current limitations and next steps
 - Telegram subscriber discovery uses Bot API polling while the VARUNA app is active; production should move `/start` handling to a Telegram webhook or scheduled Worker for always-on delivery.

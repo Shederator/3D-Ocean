@@ -111,6 +111,18 @@ export function initPredict(storms, genesisCatalog = null) {
 export function stormsIndexed() { return STORMS; }
 export function genesisCatalog() { return GENESIS; }
 
+/**
+ * TIME MACHINE hook — the ocean-field samplers just swapped to a different
+ * year's data, so every cache derived from field values is stale and must be
+ * regenerated. The steering climatology (_steer) is built from best tracks
+ * only (year-independent) and survives the switch.
+ */
+export function invalidateFieldCaches() {
+  _bt = null; _genCal = null; _genBt = null; _strip = null;
+  _ogpPeakCache.clear();
+  mmmCache.clear();
+}
+
 // ---------------------------------------------------------------------------
 // Steering climatology — latitude-binned mean observed 6-h motions from the
 // real best tracks, with per-storm partial sums so any storm can be excluded

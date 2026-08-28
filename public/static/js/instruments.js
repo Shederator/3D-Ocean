@@ -9,14 +9,14 @@
 // /api/live/observations feed — the user sees data immediately and it
 // self-updates in the background. Nothing is synthesized.
 // ============================================================================
-import { TIME, timeOfStep } from './ocean-model.js';
+import { TIME, timeOfStep, isCurrentYearView } from './ocean-model.js';
 
 export const ARGO_LEVELS = [];
 for (let d = 0; d <= 2000;) { ARGO_LEVELS.push(d); d += d < 100 ? 5 : d < 500 ? 10 : d < 1000 ? 25 : 50; }
 export const GLIDER_LEVELS = [];
 for (let d = 0; d <= 1000; d += 5) GLIDER_LEVELS.push(d);
 
-export const Fleet = { argo: [], gliders: [], moorings: [], ctd: [], all: [], meta: null };
+export const Fleet = { argo: [], gliders: [], moorings: [], ctd: [], all: [], meta: null, year: null };
 
 // Map an ISO timestamp to the nearest pentad index of the display year
 // (climatology animation year). Uses day-of-year so multi-year obs still
@@ -145,11 +145,38 @@ function ingest(obs) {
 }
 
 /** Instant boot: parse the pre-packed static snapshot (0 network latency
- *  beyond one small JSON, already cache-friendly). */
-export async function buildFleet() {
-  const res = await fetch('/static/data/real/observations.json');
-  if (!res.ok) throw new Error(`observations.json HTTP ${res.status}`);
-  return ingest(await res.json());
+ *  beyond one small JSON, already cache-friendly).
+ *  TIME MACHINE: pass a past `year` to load that year's ARCHIVED fleet
+ *  (years/<y>/observations.json) — real floats/gliders/moorings/CTDs that
+ *  reported during that year, with their genuine in-year drift tracks. */
+export async function buildFleet(year = null) {
+  const live = year == null || year === TIME.year;
+  const url = live
+    ? '/static/data/real/observations.json'
+    : `/static/data/real/years/${year}/observations.json`;
+  const res = await fetch(url);
+  if (!res.ok) {
+    if (live) throw new Error(`${url} HTTP ${res.status}`);
+    // Archive years stage FIELDS first and OBSERVATIONS second (the obs
+    // harvest is the slow half of the pipeline). A year whose fleet is not
+    // staged yet must still be viewable — switch the fields and show an
+    // honestly-empty fleet rather than failing the whole year switch.
+    console.warn(`year ${year}: fleet archive not staged yet (${res.status}) — fields only`);
+    const fleet = ingest({ argo: [], gliders: [], moorings: [], ctd: [],
+      counts: {}, provenance: `year ${year}: observation archive not yet staged` });
+    fleet.year = year;
+    fleet.obsMissing = true;
+    return fleet;
+  }
+  const obs = await res.json();
+  const fleet = ingest(obs);
+  fleet.year = live ? TIME.year : year;
+  // `partial` = the pipeline is still harvesting some components (e.g. Argo
+  // is published but moorings/CTD are still downloading). The self-heal
+  // poller keeps refreshing until the archive is complete.
+  fleet.obsMissing = !live && Array.isArray(obs.partial) && obs.partial.length > 0;
+  fleet.obsPartial = fleet.obsMissing ? obs.partial : null;
+  return fleet;
 }
 
 /**
@@ -159,6 +186,9 @@ export async function buildFleet() {
  * feed advanced past the shipped snapshot, else null.
  */
 export async function refreshFleet() {
+  // The live GTS feed only describes the CURRENT fleet — merging it into a
+  // historical year's archive would corrupt the archive. Skip in the past.
+  if (!isCurrentYearView() || (Fleet.year != null && Fleet.year !== TIME.year)) return null;
   try {
     const res = await fetch('/api/live/observations');
     if (!res.ok) return null;
@@ -230,7 +260,9 @@ export function positionAt(inst, stepIdx) {
   // GPS fix and flag it — the UI dims the marker and says so. (Previously the
   // day-of-year projection fell back to LAST year's real fixes here, which was
   // real data but visually implied we knew future positions. We don't.)
-  if (stepIdx > TIME.nowIndex) {
+  // Only the CURRENT year has an unknowable future — in a past archive year
+  // every pentad already happened and the real fixes cover it.
+  if (isCurrentYearView() && stepIdx > TIME.nowIndex) {
     const f = fixes[fixes.length - 1];
     return { lon: f.lon, lat: f.lat, time: new Date(f.t), cycle: f.cycle,
              held: 'future', frac: fixes.length - 1 };
@@ -288,7 +320,7 @@ export function profileAtTime(inst, stepIdx) {
   }
   if (!best) return null;
   const exact = Number(best.t.split('-')[1]) - 1 === mm;
-  const outlook = stepIdx > TIME.nowIndex;
+  const outlook = isCurrentYearView() && stepIdx > TIME.nowIndex;
   return {
     profile: best.profile,
     label: best.t,

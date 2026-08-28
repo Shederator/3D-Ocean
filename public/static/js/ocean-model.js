@@ -42,11 +42,20 @@ const _doy = Math.floor((Date.UTC(_year, _now.getUTCMonth(), _now.getUTCDate()) 
 export const TIME = {
   steps: 73,
   stepDays: 5,
-  year: _year,
+  year: _year,                 // the REAL current year (wall clock)
   start: _yearStart,
+  viewYear: _year,             // the year currently being VIEWED (time machine)
+  viewStart: _yearStart,
   nowIndex: Math.max(0, Math.min(72, Math.floor(_doy / 5))),  // today's pentad
   wallClock: _now.toISOString()
 };
+/** True when the viewed year is the live/current year (live features active). */
+export function isCurrentYearView() { return TIME.viewYear === TIME.year; }
+/** Point the calendar at a different year (past archive or back to live). */
+export function setViewYear(y) {
+  TIME.viewYear = y;
+  TIME.viewStart = Date.UTC(y, 0, 1);
+}
 /** Cloudflare Workers freeze Date.now() at 0 during module init, so TIME
  *  computed at import time reads 1970 inside the Worker isolate. The API
  *  calls this at request time (when the clock is real) to fix the labels. */
@@ -54,21 +63,26 @@ export function refreshTimeNow() {
   const n = new Date();
   const y = n.getUTCFullYear();
   if (y === TIME.year) return TIME;
+  const wasLiveView = TIME.viewYear === TIME.year;
   TIME.year = y;
   TIME.start = Date.UTC(y, 0, 1);
+  if (wasLiveView) { TIME.viewYear = y; TIME.viewStart = TIME.start; }
   const doy = Math.floor((Date.UTC(y, n.getUTCMonth(), n.getUTCDate()) - TIME.start) / 86400000);
   TIME.nowIndex = Math.max(0, Math.min(72, Math.floor(doy / 5)));
   TIME.wallClock = n.toISOString();
   return TIME;
 }
-export function timeOfStep(i) { return new Date(TIME.start + i * TIME.stepDays * 86400000); }
-export function endOfStep(i) { return new Date(TIME.start + (i * TIME.stepDays + 4) * 86400000); }
+export function timeOfStep(i) { return new Date(TIME.viewStart + i * TIME.stepDays * 86400000); }
+export function endOfStep(i) { return new Date(TIME.viewStart + (i * TIME.stepDays + 4) * 86400000); }
 /** Normalized year phase (0 = 1 Jan, 1 = 31 Dec) at the centre of pentad i */
 export function tNorm(i) { return (i * TIME.stepDays + 2.5) / 365; }
-/** Is pentad i beyond today's real date (climatological outlook, not analysis)? */
-export function isOutlook(i) { return i > TIME.nowIndex; }
-/** 'analysis' | 'now' | 'outlook' — drives every timestamp label in the UI */
+/** Is pentad i beyond today's real date (climatological outlook, not analysis)?
+ *  A past archive year has NO outlook — every pentad is verified analysis. */
+export function isOutlook(i) { return isCurrentYearView() && i > TIME.nowIndex; }
+/** 'analysis' | 'now' | 'outlook' — drives every timestamp label in the UI.
+ *  In a past archive year everything already happened: all pentads = analysis. */
 export function stepPhase(i) {
+  if (!isCurrentYearView()) return 'analysis';
   return i < TIME.nowIndex ? 'analysis' : i === TIME.nowIndex ? 'now' : 'outlook';
 }
 
@@ -229,7 +243,132 @@ export async function loadRealData(base = '/static/data/real') {
   REAL.lut = lut;
   REAL.sampler = createSampler(pack.bufs, REAL.chl);
   REAL.ready = true;
+  // remember the live/current pack so the time machine can restore it instantly
+  _basePack = { meta: REAL.meta, atlases: REAL.atlases, chl: REAL.chl, sampler: REAL.sampler };
   return REAL;
+}
+
+// ---------------------------------------------------------------------------
+// TIME MACHINE — per-year archive packs (years/<y>/), swapped into REAL in
+// place so every consumer (samplers, GLSL textures after rebuild, predict
+// engine after cache reset) reads the selected year's genuine data.
+// ---------------------------------------------------------------------------
+let _basePack = null;                 // the live/current pack (from loadRealData)
+const _yearPacks = new Map();         // year -> decoded pack (in-memory cache)
+const _yearLoading = new Map();       // year -> in-flight promise (de-dupe)
+export const YEARS = {
+  list: null,        // staged archive years (index.json `years[]`)
+  coverage: null     // { minYear, maxYear } — full range the pipeline supports
+};
+
+/** True if `year` has a staged (downloadable) archive pack. */
+export function yearStaged(year) {
+  return !!(YEARS.list && YEARS.list.some(e => (e.year ?? e) === year));
+}
+
+/** Fetch the list of archive years. Cached, but `force` re-fetches so years
+ *  staged AFTER boot (the pipeline publishes incrementally) appear without a
+ *  reload — the dropdown forces a refresh every time it opens. */
+export async function loadYearsIndex(base = '/static/data/real', force = false) {
+  if (YEARS.list && !force) return YEARS.list;
+  try {
+    const r = await fetch(`${base}/years/index.json`, force ? { cache: 'no-cache' } : undefined);
+    if (r.ok) {
+      const idx = await r.json();
+      const list = idx.years || [];
+      if (list.length || !YEARS.list) YEARS.list = list; // never regress to empty on a blip
+      if (idx.coverage) YEARS.coverage = idx.coverage;
+    } else if (!YEARS.list) YEARS.list = [];
+  } catch { if (!YEARS.list) YEARS.list = []; }
+  return YEARS.list;
+}
+
+/** Speculatively warm a year pack (fields + fleet JSON) into the in-memory
+ *  cache so the actual switch lands instantly. Fire-and-forget, de-duped by
+ *  getYearPack's own in-flight map; errors are swallowed (a prefetch must
+ *  never surface a toast). Used on dropdown-item hover and for neighbours
+ *  of the current archive year. */
+export function prefetchYear(year, base = '/static/data/real') {
+  if (year == null || year === TIME.year || _yearPacks.has(year)) return;
+  if (!yearStaged(year)) return;                    // nothing staged to fetch
+  getYearPack(year, base).catch(() => {});
+  fetch(`${base}/years/${year}/observations.json`).catch(() => {}); // warm HTTP cache
+}
+
+async function fetchYearPack(year, base) {
+  const yb = `${base}/years/${year}`;
+  const mr = await fetch(`${yb}/grid_meta_v3.json`);
+  if (!mr.ok) throw new Error(`year ${year}: archive pack unavailable (${mr.status})`);
+  const meta = await mr.json();
+  const g = meta.grid;
+  const names = ['temp', 'sal', 'u', 'v'];   // year packs carry no oxy atlas
+  const bins = await Promise.all([
+    ...names.map(n => fetchGzI8(`${yb}/${n}.i8.bin.gz`)),
+    fetchGzI8(`${yb}/chl.i8.bin.gz`)
+  ]);
+  const bufs = {};
+  names.forEach((n, i) => {
+    const vm = meta.vars[n];
+    bufs[n] = decodeAtlasI8(bins[i], vm.scales, vm.offsets, g.ny, g.nx, g.months, g.nz);
+  });
+  // Dissolved O2: no per-year gridded product exists at this resolution —
+  // reuse the WOA23 climatology buffer verbatim (provenance in the year meta
+  // says so honestly; the UI labels O2 as climatology in archive years).
+  bufs.oxy = _basePack.atlases.oxy;
+  meta.vars.oxy = _basePack.meta.vars.oxy;
+  const cm = meta.chl;
+  const chlData = decodeAtlasI8(bins[names.length], cm.scales, cm.offsets, cm.ny, cm.nx, cm.months, 1);
+  const chl = { data: chlData, meta: cm, lut: REAL.lut };
+  return { meta, atlases: bufs, chl, sampler: createSampler(bufs, chl) };
+}
+
+function applyPack(p) {
+  REAL.meta = p.meta;
+  REAL.atlases = p.atlases;
+  REAL.chl = p.chl;
+  REAL.sampler = p.sampler;
+}
+
+/**
+ * Switch every field sampler to the genuine data of `year`.
+ * Passing the current wall-clock year (or null) restores the live pack.
+ * Decoded packs are cached in memory — revisiting a year is instant.
+ * NOTE: callers must afterwards rebuild GPU textures (Fields.rebuildDataTextures)
+ * and invalidate field-derived caches (predict.invalidateFieldCaches).
+ */
+export async function loadYearData(year, base = '/static/data/real') {
+  if (!REAL.ready) throw new Error('loadYearData: call loadRealData() first');
+  if (year == null || year === TIME.year) {
+    applyPack(_basePack);
+    setViewYear(TIME.year);
+    return REAL;
+  }
+  const pack = await getYearPack(year, base);
+  applyPack(pack);
+  setViewYear(year);
+  return REAL;
+}
+
+/**
+ * Fetch + decode a year pack WITHOUT touching the global samplers — safe for
+ * concurrent server-side use (the API Worker serves many years at once, so it
+ * samples pack.sampler directly instead of swapping REAL). Cached like
+ * loadYearData; both share the same Map so the browser pays once.
+ */
+export async function getYearPack(year, base = '/static/data/real') {
+  if (!REAL.ready) throw new Error('getYearPack: call loadRealData() first');
+  if (year == null || year === TIME.year) return _basePack;
+  let pack = _yearPacks.get(year);
+  if (!pack) {
+    let p = _yearLoading.get(year);
+    if (!p) {
+      p = fetchYearPack(year, base).finally(() => _yearLoading.delete(year));
+      _yearLoading.set(year, p);
+    }
+    pack = await p;
+    _yearPacks.set(year, pack);
+  }
+  return pack;
 }
 
 const need = () => {
