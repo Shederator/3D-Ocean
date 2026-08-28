@@ -10,7 +10,7 @@ Build the two IBTrACS-derived datasets used by VARUNA's prediction engine:
        every real analysis point and scored vs the verified best track)
      - the optional "historical best tracks" reference map layer
 
-2. public/static/data/samples/ibtracs_ni_genesis_1995_2024.json
+2. public/static/data/samples/ibtracs_ni_genesis.json
    Genesis catalog: first fix at >=34 kt (cyclonic-storm formation) of every
    NI system 1995-2024, with position/date/basin/peak. Used to CALIBRATE the
    OGP genesis-probability model (observed per-pentad formation rates) and to
@@ -23,8 +23,8 @@ import csv, json, sys, os
 SRC = sys.argv[1] if len(sys.argv) > 1 else '/tmp/ibtracs_ni.csv'
 OUT_DIR = os.path.join(os.path.dirname(__file__), '..', 'public', 'static', 'data', 'samples')
 
-TRACK_SEASONS = set(range(2019, 2027))     # 2019..2026
-GENESIS_YEARS = (1995, 2024)               # inclusive
+TRACK_SEASONS = set(range(1990, 2027))     # 1990..2026 — v3: 6× the steering training data
+GENESIS_YEARS = (1990, 2025)               # inclusive — v3: extended catalog
 
 def wind_of(row):
     for k in ('WMO_WIND', 'USA_WIND'):
@@ -114,7 +114,7 @@ p1 = os.path.join(OUT_DIR, 'ibtracs_ni_real_tracks.json')
 with open(p1, 'w') as f:
     json.dump({'source': 'IBTrACS v04r01 (NOAA NCEI)', 'seasons': sorted(TRACK_SEASONS),
                'storms': tracks}, f, separators=(',', ':'))
-p2 = os.path.join(OUT_DIR, 'ibtracs_ni_genesis_1995_2024.json')
+p2 = os.path.join(OUT_DIR, 'ibtracs_ni_genesis.json')
 with open(p2, 'w') as f:
     json.dump({'source': 'IBTrACS v04r01 (NOAA NCEI)',
                'definition': 'first 6-hourly fix at >=34 kt (cyclonic storm formation)',

@@ -796,11 +796,14 @@ export function drawRiskStrip(canvas, risk, ticks, current, { height = 92 } = {}
 
 /**
  * Annual formation-probability strip: 73-pentad calibrated P(formation)
- * curve (solid, filled) with the observed 30-yr formation rate as dots for
- * honesty, a month axis, and a marker at the current pentad.
+ * curve (solid, filled) with the observed multi-year formation rate as dots
+ * for honesty, a month axis, and a marker at the current pentad.
  * prob: Float32Array(73) 0..1; obs: Float32Array(73) 0..1 (per-pentad rate).
+ * yearEvents: [{pentad, basin}] — the VIEWED season's actual genesis events,
+ * drawn as basin-coloured markers along the top so the year-conditioned
+ * curve can be judged against what really formed that year.
  */
-export function drawProbStrip(canvas, prob, obs, current, { height = 78 } = {}) {
+export function drawProbStrip(canvas, prob, obs, current, { height = 78, yearEvents = null, climo = null } = {}) {
   const { ctx, w, h } = setupCanvas(canvas, height);
   const padL = 26, padR = 4;
   const plotY = 5, plotH = h - 24;
@@ -808,7 +811,7 @@ export function drawProbStrip(canvas, prob, obs, current, { height = 78 } = {}) 
   const X = p => padL + (p / 72) * (w - padL - padR);
   ctx.font = FONT;
 
-  const vmax = Math.max(0.25, ...prob, ...(obs || []));
+  const vmax = Math.max(0.25, ...prob, ...(obs || []), ...(climo || []));
   const Yr = v => plotY + plotH * (1 - Math.min(1, v / vmax));
 
   // month axis
@@ -840,6 +843,21 @@ export function drawProbStrip(canvas, prob, obs, current, { height = 78 } = {}) 
     }
   }
 
+  // multi-year climatology reference — dashed line (the year-conditioned
+  // curve's departure from it IS the year signal)
+  if (climo) {
+    ctx.save();
+    ctx.setLineDash([3, 3]);
+    ctx.strokeStyle = 'rgba(255,255,255,0.30)'; ctx.lineWidth = 1;
+    ctx.beginPath();
+    for (let p = 0; p < 73; p++) {
+      const x = X(p), y = Yr(climo[p]);
+      p ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
+    }
+    ctx.stroke();
+    ctx.restore();
+  }
+
   // calibrated probability — filled curve
   ctx.beginPath();
   ctx.moveTo(X(0), plotY + plotH);
@@ -860,6 +878,19 @@ export function drawProbStrip(canvas, prob, obs, current, { height = 78 } = {}) 
   ctx.stroke();
   ctx.strokeStyle = AXIS;
   ctx.strokeRect(padL + 0.5, plotY + 0.5, w - padL - padR - 1, plotH - 1);
+
+  // viewed season's ACTUAL genesis events — basin-coloured ticks at the top
+  if (yearEvents && yearEvents.length) {
+    for (const e of yearEvents) {
+      const x = X(e.pentad);
+      ctx.fillStyle = e.basin === 'bob' ? 'rgba(212,188,92,0.95)' : 'rgba(127,168,204,0.95)';
+      ctx.beginPath();
+      ctx.moveTo(x, plotY + 1);
+      ctx.lineTo(x - 3, plotY + 7);
+      ctx.lineTo(x + 3, plotY + 7);
+      ctx.closePath(); ctx.fill();
+    }
+  }
 
   // current pentad marker
   const cx = X(current);

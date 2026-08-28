@@ -531,10 +531,11 @@ kbd, .kbd {
 #tl-play.playing i { margin-left: 0; }
 
 /* the date readout is a chip of FIXED width — fits
-   "17–21 Mar 2026 OUTLOOK" and every other pentad label without resizing */
+   "28 Feb–04 Mar OUTLOOK" and every other pentad label without resizing.
+   The year is NOT repeated here — the year selector chip next to it owns it. */
 #tl-date {
-  margin-left: 8px; flex: none;
-  width: 23ch; text-align: center;
+  margin-left: 6px; flex: none;
+  width: 19ch; text-align: center;
   height: 26px; line-height: 24px;
   padding: 0 2px; border-radius: var(--r-sm);
   border: 1px solid var(--line);
@@ -557,10 +558,10 @@ kbd, .kbd {
 #tl-date .td-phase.now { background: rgba(107,212,221,.14); color: #6bd4dd; border: 1px solid rgba(107,212,221,.4); }
 
 /* ---- year selector (time machine) ---- */
-#yr-wrap { position: relative; margin-left: 6px; flex: none; }
+#yr-wrap { position: relative; margin-left: 4px; flex: none; }
 #yr-btn {
-  display: flex; align-items: center; gap: 6px;
-  height: 26px; padding: 0 9px; border-radius: var(--r-sm);
+  display: flex; align-items: center; gap: 5px;
+  height: 26px; padding: 0 7px; border-radius: var(--r-sm);
   border: 1px solid var(--line);
   background: var(--inset);
   font-family: var(--mono); font-variant-numeric: tabular-nums;
@@ -580,33 +581,62 @@ kbd, .kbd {
 #yr-btn.loading { opacity: .55; pointer-events: none; }
 #yr-btn.loading > i:first-child { animation: yr-spin 1s linear infinite; }
 @keyframes yr-spin { to { transform: rotate(-360deg); } }
+/* Compact year-grid popover. NOTE: background must be a REAL palette token
+   (--surface-1) — the old var(--surface) didn't exist, which rendered the
+   whole menu transparent over the map. */
 #yr-menu {
   position: absolute; bottom: calc(100% + 8px); left: 0;
-  min-width: 208px; max-height: 300px; overflow-y: auto;
-  padding: 5px; border-radius: var(--r-md);
+  width: 236px; max-height: 320px; overflow-y: auto;
+  padding: 7px; border-radius: var(--r-md);
   border: 1px solid var(--line);
-  background: var(--surface);
-  box-shadow: 0 12px 34px rgba(0,0,0,.5);
+  background: var(--surface-1);
+  backdrop-filter: blur(18px) saturate(120%);
+  -webkit-backdrop-filter: blur(18px) saturate(120%);
+  box-shadow: 0 14px 40px rgba(0,0,0,.65), 0 2px 8px rgba(0,0,0,.4);
   display: none; z-index: 60;
 }
 #yr-menu.open { display: block; }
-.yr-item {
-  display: flex; align-items: baseline; gap: 9px;
-  width: 100%; padding: 7px 10px; border-radius: var(--r-xs);
-  text-align: left;
+/* pinned live-year row */
+.yr-live {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  width: 100%; padding: 6px 9px; margin-bottom: 6px;
+  border-radius: var(--r-xs);
+  border: 1px solid var(--accent-line);
+  background: var(--accent-wash);
   transition: background .12s;
 }
-.yr-item:hover { background: var(--surface-2); }
-.yr-item.active { background: var(--accent-wash); }
-.yr-item .yr-y {
-  font-family: var(--mono); font-size: 13px; font-weight: 700;
-  color: var(--text); font-variant-numeric: tabular-nums;
+.yr-live:hover { background: rgba(63,184,196,.16); }
+.yr-live .yr-y { font-family: var(--mono); font-size: 13px; font-weight: 700; color: var(--accent-hi); font-variant-numeric: tabular-nums; }
+.yr-live .yr-sub { font-size: 9.5px; color: var(--text-3); letter-spacing: .02em; }
+.yr-grid-cap {
+  padding: 1px 3px 4px; font-size: 9px; font-weight: 700;
+  letter-spacing: .1em; color: var(--text-4); text-transform: uppercase;
 }
-.yr-item.active .yr-y { color: var(--accent-hi); }
-.yr-item .yr-sub { font-size: 10px; color: var(--text-3); }
-.yr-item.pending { opacity: .42; cursor: default; }
-.yr-item.pending:hover { background: none; }
-.yr-item.pending .yr-sub { font-style: italic; }
+/* archive years as a dense 4-column grid of chips */
+.yr-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 3px; }
+.yr-item {
+  height: 27px; border-radius: var(--r-xs);
+  display: grid; place-items: center;
+  font-family: var(--mono); font-size: 12px; font-weight: 600;
+  color: var(--text-2); font-variant-numeric: tabular-nums;
+  background: var(--surface-2);
+  border: 1px solid transparent;
+  transition: background .12s, color .12s, border-color .12s;
+  position: relative;
+}
+.yr-item:hover { background: var(--surface-3); color: var(--text); }
+.yr-item.active {
+  background: var(--accent-wash); color: var(--accent-hi);
+  border-color: var(--accent-line); font-weight: 700;
+}
+/* partial-coverage marker (dot) — details in the tooltip */
+.yr-item.partial::after {
+  content: ''; position: absolute; top: 3px; right: 4px;
+  width: 4px; height: 4px; border-radius: 50%;
+  background: #e0975f;
+}
+.yr-item.pending { opacity: .32; cursor: default; background: transparent; border: 1px dashed var(--line-soft); }
+.yr-item.pending:hover { background: transparent; color: var(--text-2); }
 .yr-empty { padding: 9px 10px; font-size: 11px; color: var(--text-3); }
 
 /* ---- annual timeline ---- */
@@ -1106,7 +1136,7 @@ kbd, .kbd {
 @media (max-width: 1180px) {
   :root { --dock-h: 68px; --rail-w: 256px; }
   #dock-speed .seg { width: 112px; }
-  #tl-date { font-size: 11px; width: 21ch; margin-left: 6px; }
+  #tl-date { font-size: 11px; width: 17ch; margin-left: 5px; }
   .brand-sub { display: none; }
 }
 @media (max-width: 1000px) {
