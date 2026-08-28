@@ -4,7 +4,7 @@
 import * as THREE from 'three';
 import {
   VARIABLES, VAR_INDEX, TIME, tNorm, fieldSampleJS, toGeo, ANOM_PALETTE, DOMAIN, loadRealData,
-  loadYearData, loadYearsIndex, isCurrentYearView, YEARS, REAL
+  loadYearData, loadYearsIndex, isCurrentYearView, YEARS, REAL, prefetchYear, yearStaged
 } from './ocean-model.js';
 import { invalidateFieldCaches } from './predict.js';
 import { Bathy } from './bathy.js';
@@ -392,8 +392,13 @@ const actions = {
       const mr = REAL.meta?.monthsReal;
       toast(live
         ? `Back to ${TIME.year} — live analysis + seasonal outlook`
-        : `Year ${y} — real GODAS/ESA-CCI fields${mr && mr < 12 ? ` (${mr} months of data)` : ''} · ${Fleet.argo.length} Argo · ${Fleet.moorings.length} RAMA · ${Fleet.ctd.length} CTD from the ${y} archive`,
+        : Fleet.obsMissing
+          ? `Year ${y} — real GODAS/ESA-CCI fields${mr && mr < 12 ? ` (${mr} months of data)` : ''} · observation archive still being staged`
+          : `Year ${y} — real GODAS/ESA-CCI fields${mr && mr < 12 ? ` (${mr} months of data)` : ''} · ${Fleet.argo.length} Argo · ${Fleet.moorings.length} RAMA · ${Fleet.ctd.length} CTD from the ${y} archive`,
         'fa-clock-rotate-left');
+      // Speculatively warm the neighbouring years — users browsing the time
+      // machine overwhelmingly step ±1, so the next click is instant.
+      if (!live) setTimeout(() => { prefetchYear(y - 1); prefetchYear(y + 1); }, 1200);
     } catch (e) {
       console.error('year switch failed:', e);
       toast(`Year ${y}: ${e.message}`, 'fa-triangle-exclamation');
@@ -626,6 +631,34 @@ async function boot() {
     // background live sync — never blocks first paint; refresh every 15 min
     setTimeout(liveSync, 2500);
     setInterval(liveSync, 15 * 60 * 1000);
+    // time-machine index re-poll — the archive pipeline publishes years
+    // incrementally, so "staging…" entries in the year menu become clickable
+    // without a page reload. Cheap (one tiny JSON) and non-fatal.
+    setInterval(() => loadYearsIndex('/static/data/real', true).catch(() => {}),
+                2 * 60 * 1000);
+    // archive-fleet self-heal: if the user is IN an archive year whose
+    // observation file wasn't staged yet (fields-only view), keep retrying —
+    // the moment the pipeline publishes it, the floats/moorings/CTDs appear
+    // on the map without any user action.
+    setInterval(async () => {
+      if (isCurrentYearView() || !Fleet.obsMissing || state.yearLoading) return;
+      const y = TIME.viewYear;
+      const before = Fleet.all.length;
+      try {
+        const fleet = await buildFleet(y);
+        if (TIME.viewYear !== y || state.yearLoading) return;
+        // render every progressive update (Argo lands first, then moorings,
+        // CTDs, gliders as the pipeline publishes them component by component)
+        if (Fleet.all.length !== before) {
+          Markers.rebuild();
+          Markers.setTime(state.timeIdx);
+          actions.refreshCounts();
+          refreshStats(UI);
+        }
+        if (!fleet.obsMissing && Fleet.all.length)
+          toast(`${y} observation archive complete — ${Fleet.argo.length} Argo · ${Fleet.moorings.length} RAMA · ${Fleet.ctd.length} CTD on the map`, 'fa-satellite-dish');
+      } catch { /* still staging — try again next tick */ }
+    }, 45 * 1000);
 
     Scene.renderer.compile(Scene.scene, Scene.camera);
     animate();

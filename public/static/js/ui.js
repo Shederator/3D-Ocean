@@ -11,7 +11,7 @@ import {
   VARIABLES, VAR_INDEX, TIME, MONTHS, MONTHS_FULL, MONTH_SPANS, SEASONS,
   timeOfStep, endOfStep, seasonOfStep, tNorm, stepPhase,
   fieldValue, fieldSampleJS, tempF, salF, ANOM_PALETTE,
-  YEARS, isCurrentYearView, REAL
+  YEARS, isCurrentYearView, REAL, loadYearsIndex, prefetchYear, yearStaged
 } from './ocean-model.js';
 import { PALETTES, cmapCSS, drawColorbar } from './colormaps.js';
 import { Bathy, PLACES } from './bathy.js';
@@ -570,20 +570,30 @@ export function buildUI(state, actions) {
   // fleet). The current year stays the live analysis + outlook view.
   const yrBtn = $('yr-btn'), yrMenu = $('yr-menu'), yrLabel = $('yr-label');
   const buildYearMenu = () => {
-    const archive = (YEARS.list || []).map(e => (typeof e === 'number' ? { year: e } : e))
-      .filter(e => e.year !== TIME.year)
-      .sort((a, b) => b.year - a.year);
-    const item = (y, sub, active) => `
-      <button class="yr-item${active ? ' active' : ''}" role="option" aria-selected="${active}" data-year="${y}">
+    // Staged archive packs (downloadable now) keyed by year …
+    const staged = new Map((YEARS.list || [])
+      .map(e => (typeof e === 'number' ? { year: e } : e))
+      .map(e => [e.year, e]));
+    // … projected over the FULL supported range (index.json `coverage`, or a
+    // sane fallback until it loads). Every year is listed; years the pipeline
+    // hasn't published yet render as "staging" and stay non-clickable.
+    const cov = YEARS.coverage || { minYear: 1998, maxYear: TIME.year - 1 };
+    const item = (y, sub, active, cls = '') => `
+      <button class="yr-item${active ? ' active' : ''}${cls}" role="option"
+              aria-selected="${active}" data-year="${y}" ${cls ? 'disabled' : ''}>
         <span class="yr-y">${y}</span><span class="yr-sub">${sub}</span>
       </button>`;
-    yrMenu.innerHTML =
-      item(TIME.year, 'live · analysis + outlook', TIME.viewYear === TIME.year) +
-      (archive.length
-        ? archive.map(e => item(e.year,
-            e.monthsReal && e.monthsReal < 12 ? `archive · ${e.monthsReal} months` : 'archive · full year',
-            TIME.viewYear === e.year)).join('')
-        : `<div class="yr-empty">No archive years published yet</div>`);
+    let html = item(TIME.year, 'live · analysis + outlook', TIME.viewYear === TIME.year);
+    for (let y = cov.maxYear; y >= cov.minYear; y--) {
+      if (y === TIME.year) continue;
+      const e = staged.get(y);
+      html += e
+        ? item(y, e.monthsReal && e.monthsReal < 12
+            ? `archive · ${e.monthsReal} months` : 'archive · full year',
+            TIME.viewYear === y)
+        : item(y, 'archive · staging…', false, ' pending');
+    }
+    yrMenu.innerHTML = html;
   };
   const closeYearMenu = () => {
     yrMenu.classList.remove('open');
@@ -594,12 +604,23 @@ export function buildUI(state, actions) {
     buildYearMenu();
     const open = yrMenu.classList.toggle('open');
     yrBtn.setAttribute('aria-expanded', String(open));
+    // The pipeline stages years incrementally — re-check the index every time
+    // the menu opens so newly published years appear without a page reload.
+    if (open) loadYearsIndex('/static/data/real', true).then(() => {
+      if (yrMenu.classList.contains('open')) buildYearMenu();
+    }).catch(() => {});
   };
   yrMenu.addEventListener('click', e => {
     const b = e.target.closest('.yr-item');
-    if (!b) return;
+    if (!b || b.disabled) return;
     closeYearMenu();
     actions.setYear(+b.dataset.year);
+  });
+  // Hover = intent: start streaming that year's pack immediately so the click
+  // lands on an already-decoded (or at least in-flight) pack — feels instant.
+  yrMenu.addEventListener('pointerover', e => {
+    const b = e.target.closest('.yr-item');
+    if (b && !b.disabled) prefetchYear(+b.dataset.year);
   });
   addEventListener('pointerdown', e => {
     if (!e.target.closest('#yr-wrap')) closeYearMenu();

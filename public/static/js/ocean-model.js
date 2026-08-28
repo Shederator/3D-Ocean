@@ -256,16 +256,43 @@ export async function loadRealData(base = '/static/data/real') {
 let _basePack = null;                 // the live/current pack (from loadRealData)
 const _yearPacks = new Map();         // year -> decoded pack (in-memory cache)
 const _yearLoading = new Map();       // year -> in-flight promise (de-dupe)
-export const YEARS = { list: null };  // available archive years (index.json)
+export const YEARS = {
+  list: null,        // staged archive years (index.json `years[]`)
+  coverage: null     // { minYear, maxYear } — full range the pipeline supports
+};
 
-/** Fetch the list of archive years (cached). Empty list if none staged. */
-export async function loadYearsIndex(base = '/static/data/real') {
-  if (YEARS.list) return YEARS.list;
+/** True if `year` has a staged (downloadable) archive pack. */
+export function yearStaged(year) {
+  return !!(YEARS.list && YEARS.list.some(e => (e.year ?? e) === year));
+}
+
+/** Fetch the list of archive years. Cached, but `force` re-fetches so years
+ *  staged AFTER boot (the pipeline publishes incrementally) appear without a
+ *  reload — the dropdown forces a refresh every time it opens. */
+export async function loadYearsIndex(base = '/static/data/real', force = false) {
+  if (YEARS.list && !force) return YEARS.list;
   try {
-    const r = await fetch(`${base}/years/index.json`);
-    YEARS.list = r.ok ? ((await r.json()).years || []) : [];
-  } catch { YEARS.list = []; }
+    const r = await fetch(`${base}/years/index.json`, force ? { cache: 'no-cache' } : undefined);
+    if (r.ok) {
+      const idx = await r.json();
+      const list = idx.years || [];
+      if (list.length || !YEARS.list) YEARS.list = list; // never regress to empty on a blip
+      if (idx.coverage) YEARS.coverage = idx.coverage;
+    } else if (!YEARS.list) YEARS.list = [];
+  } catch { if (!YEARS.list) YEARS.list = []; }
   return YEARS.list;
+}
+
+/** Speculatively warm a year pack (fields + fleet JSON) into the in-memory
+ *  cache so the actual switch lands instantly. Fire-and-forget, de-duped by
+ *  getYearPack's own in-flight map; errors are swallowed (a prefetch must
+ *  never surface a toast). Used on dropdown-item hover and for neighbours
+ *  of the current archive year. */
+export function prefetchYear(year, base = '/static/data/real') {
+  if (year == null || year === TIME.year || _yearPacks.has(year)) return;
+  if (!yearStaged(year)) return;                    // nothing staged to fetch
+  getYearPack(year, base).catch(() => {});
+  fetch(`${base}/years/${year}/observations.json`).catch(() => {}); // warm HTTP cache
 }
 
 async function fetchYearPack(year, base) {

@@ -604,6 +604,9 @@ kbd, .kbd {
 }
 .yr-item.active .yr-y { color: var(--accent-hi); }
 .yr-item .yr-sub { font-size: 10px; color: var(--text-3); }
+.yr-item.pending { opacity: .42; cursor: default; }
+.yr-item.pending:hover { background: none; }
+.yr-item.pending .yr-sub { font-style: italic; }
 .yr-empty { padding: 9px 10px; font-size: 11px; color: var(--text-3); }
 
 /* ---- annual timeline ---- */

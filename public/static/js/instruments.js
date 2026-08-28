@@ -155,9 +155,27 @@ export async function buildFleet(year = null) {
     ? '/static/data/real/observations.json'
     : `/static/data/real/years/${year}/observations.json`;
   const res = await fetch(url);
-  if (!res.ok) throw new Error(`${url} HTTP ${res.status}`);
-  const fleet = ingest(await res.json());
+  if (!res.ok) {
+    if (live) throw new Error(`${url} HTTP ${res.status}`);
+    // Archive years stage FIELDS first and OBSERVATIONS second (the obs
+    // harvest is the slow half of the pipeline). A year whose fleet is not
+    // staged yet must still be viewable — switch the fields and show an
+    // honestly-empty fleet rather than failing the whole year switch.
+    console.warn(`year ${year}: fleet archive not staged yet (${res.status}) — fields only`);
+    const fleet = ingest({ argo: [], gliders: [], moorings: [], ctd: [],
+      counts: {}, provenance: `year ${year}: observation archive not yet staged` });
+    fleet.year = year;
+    fleet.obsMissing = true;
+    return fleet;
+  }
+  const obs = await res.json();
+  const fleet = ingest(obs);
   fleet.year = live ? TIME.year : year;
+  // `partial` = the pipeline is still harvesting some components (e.g. Argo
+  // is published but moorings/CTD are still downloading). The self-heal
+  // poller keeps refreshing until the archive is complete.
+  fleet.obsMissing = !live && Array.isArray(obs.partial) && obs.partial.length > 0;
+  fleet.obsPartial = fleet.obsMissing ? obs.partial : null;
   return fleet;
 }
 

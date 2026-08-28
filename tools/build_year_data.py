@@ -45,7 +45,9 @@ from concurrent.futures import ThreadPoolExecutor
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REAL = f'{ROOT}/public/static/data/real'
 YOUT = f'{REAL}/years'
-CACHE = '/tmp/varuna_cache'
+# NOTE: /tmp is a ~1GB tmpfs — 25+ years of GODAS caches would overflow it
+# and vanish on sandbox reset. Use real disk so stages survive restarts.
+CACHE = os.environ.get('VARUNA_CACHE', '/home/user/varuna_cache')
 os.makedirs(YOUT, exist_ok=True)
 os.makedirs(CACHE, exist_ok=True)
 
@@ -516,12 +518,29 @@ def gliders_year(year):
     cpath = f'{CACHE}/y{year}_gliders.json'
     if os.path.exists(cpath):
         log(f'gliders {year} cached'); return json.load(open(cpath))
+    # The Glider DAC ERDDAP 404s on bbox/time-constrained allDatasets queries
+    # (tested live) — but the UNconstrained listing answers in ~0.1s. Fetch
+    # everything and filter locally.
     hdr, rows = erddap_csv(f'{GDAC}/allDatasets.csv',
-        'datasetID,minLongitude,maxLongitude,minLatitude,maxLatitude,minTime,maxTime'
-        f'&minLongitude<=112&maxLongitude>=38&minLatitude<=30&maxLatitude>=-28'
-        f'&minTime<={yr1(year)}&maxTime>={yr0(year)}', timeout=240)
-    gliders = []
+        'datasetID,minLongitude,maxLongitude,minLatitude,maxLatitude,minTime,maxTime',
+        timeout=120)
+    cand = []
     for r in (rows or []):
+        did = r[0]
+        if did == 'allDatasets':
+            continue
+        ln0, ln1, lt0, lt1 = fnum(r[1]), fnum(r[2]), fnum(r[3]), fnum(r[4])
+        t0s, t1s = r[5], r[6]
+        if None in (ln0, ln1, lt0, lt1) or not t0s:
+            continue
+        if ln1 < 38 or ln0 > 112 or lt1 < -28 or lt0 > 30:
+            continue                                  # outside domain
+        if (t1s and t1s < yr0(year)) or t0s > yr1(year):
+            continue                                  # outside year
+        cand.append(r)
+    log(f'  gliders {year}: {len(cand)} candidate missions in domain+year')
+    gliders = []
+    for r in cand:
         did = r[0]
         if did == 'allDatasets':
             continue
@@ -567,15 +586,23 @@ def moorings_year(year):
     cpath = f'{CACHE}/y{year}_moorings.json'
     if os.path.exists(cpath):
         log(f'moorings {year} cached'); return json.load(open(cpath))
-    hdr, rows = erddap_csv(f'{OSMC}/OSMCV4_DUO_PROFILES.csv',
-        f'platform_code,latitude,longitude,time&{BOX}'
-        f'&time>={yr0(year)}&time<={yr1(year)}'
-        '&platform_type="TROPICAL MOORED BUOYS"&distinct()', timeout=300)
+    # OSMC's full-year `distinct()` scan TIMES OUT (>150s, tested live) — but a
+    # narrow one-week window answers in ~5s. RAMA moorings are FIXED platforms,
+    # so sampling a handful of short windows spread across the year discovers
+    # every site that reported, at a fraction of the cost.
     sites = {}
-    for r in (rows or []):
-        pc = r[0]
-        if pc not in sites or r[3] > sites[pc][3]:
-            sites[pc] = r
+    windows = [(f'{year}-{m:02d}-01', f'{year}-{m:02d}-08') for m in (2, 5, 8, 11)]
+    for w0, w1 in windows:
+        hdr, rows = erddap_csv(f'{OSMC}/OSMCV4_DUO_PROFILES.csv',
+            f'platform_code,latitude,longitude,time&{BOX}'
+            f'&time>={w0}&time<={w1}'
+            '&platform_type="TROPICAL MOORED BUOYS"', timeout=120)
+        for r in (rows or []):
+            pc = r[0]
+            if not r[3]:
+                continue
+            if pc not in sites or r[3] > sites[pc][3]:
+                sites[pc] = r
     log(f'  moorings {year}: {len(sites)} RAMA sites reporting')
     moorings = []
     for pc, r in sorted(sites.items()):
@@ -657,38 +684,72 @@ def ctd_year(year):
 # =============================================================================
 # assemble per-year observations.json
 # =============================================================================
-def pack_year_obs(year):
+def _clean(o):
+    if isinstance(o, dict):
+        return {k: _clean(v) for k, v in o.items()
+                if not (isinstance(v, float) and not math.isfinite(v))}
+    if isinstance(o, list):
+        return [_clean(v) for v in o]
+    return o
+
+def _write_obs(year, parts, partial):
+    """Atomically (re)publish observations.json from whatever parts exist so
+    far. Called after EVERY component finishes — Argo (the bulk of the fleet,
+    ~2 min) appears on the map immediately instead of waiting for the slowest
+    upstream. `partial` lists components still being harvested."""
     ydir = f'{YOUT}/{year}'
     os.makedirs(ydir, exist_ok=True)
     opath = f'{ydir}/observations.json'
-    if os.path.exists(opath):
-        log(f'{year} observations.json exists'); return
-    log(f'=== {year} OBSERVATIONS (Argo / gliders / RAMA / CTD) ===')
-    argo = argo_year(year)
-    gliders = gliders_year(year)
-    moorings = moorings_year(year)
-    ctd = ctd_year(year)
     obs = {'schema': 'varuna.observations.v4', 'year': year,
            'generated': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
            'domain': {'lon0': 38, 'lon1': 112, 'lat0': -28, 'lat1': 30},
-           'counts': {'argo': len(argo), 'gliders': len(gliders),
-                      'moorings': len(moorings), 'ctd': len(ctd)},
-           'argo': argo, 'gliders': gliders, 'moorings': moorings, 'ctd': ctd,
+           'counts': {k: len(parts.get(k) or []) for k in
+                      ('argo', 'gliders', 'moorings', 'ctd')},
+           'argo': parts.get('argo') or [], 'gliders': parts.get('gliders') or [],
+           'moorings': parts.get('moorings') or [], 'ctd': parts.get('ctd') or [],
            'provenance': {
                'argo': f'Argo GDAC via erddap.ifremer.fr — every float active in the domain during {year}, full in-year drift trajectory',
                'gliders': f'IOOS Glider DAC ERDDAP, missions overlapping the domain in {year}',
-               'moorings': f'RAMA moored buoys, GTS via OSMC ERDDAP, {year} window (GTS mirror holds recent years only; older years honestly empty)',
+               'moorings': f'RAMA moored buoys, GTS via OSMC ERDDAP, {year} windows sampled across the year',
                'ctd': f'GO-SHIP / CCHDO hydrography via OSMC ERDDAP, casts in {year}'}}
-    def _clean(o):
-        if isinstance(o, dict):
-            return {k: _clean(v) for k, v in o.items()
-                    if not (isinstance(v, float) and not math.isfinite(v))}
-        if isinstance(o, list):
-            return [_clean(v) for v in o]
-        return o
-    json.dump(_clean(obs), open(opath, 'w'), allow_nan=False)
+    if partial:
+        obs['partial'] = sorted(partial)   # honest flag: still staging these
+    tmp = f'{opath}.tmp.{os.getpid()}'
+    json.dump(_clean(obs), open(tmp, 'w'), allow_nan=False)
+    os.replace(tmp, opath)
+    # mirror to dist/ so the running dev server serves it instantly
+    ddir = f'{ROOT}/dist/static/data/real/years/{year}'
+    if os.path.isdir(f'{ROOT}/dist/static/data/real'):
+        os.makedirs(ddir, exist_ok=True)
+        os.system(f'cp {opath} {ddir}/observations.json 2>/dev/null')
     log(f'{year} observations.json:', obs['counts'],
+        'partial=' + (','.join(partial) if partial else 'no'),
         f'({os.path.getsize(opath)//1024} KB)')
+
+def pack_year_obs(year):
+    opath = f'{YOUT}/{year}/observations.json'
+    if os.path.exists(opath):
+        try:
+            if not json.load(open(opath)).get('partial'):
+                log(f'{year} observations.json complete'); return
+        except Exception:
+            pass   # corrupt/partial — rebuild below
+    log(f'=== {year} OBSERVATIONS (Argo / gliders / RAMA / CTD) ===')
+    parts, todo = {}, {'argo', 'gliders', 'moorings', 'ctd'}
+    # Argo first — it is the bulk of the fleet and the fastest harvest.
+    # Publish after each component so the map fills in progressively.
+    for name, fn in (('argo', argo_year), ('moorings', moorings_year),
+                     ('ctd', ctd_year), ('gliders', gliders_year)):
+        try:
+            parts[name] = fn(year)
+        except Exception as e:
+            log(f'  {name} {year} harvest failed: {str(e)[:100]} — retried next run')
+            parts[name] = []
+            # leave in `todo` so the file stays marked partial and a re-run heals it
+            _write_obs(year, parts, todo)
+            continue
+        todo.discard(name)
+        _write_obs(year, parts, todo)
 
 # =============================================================================
 # stage: index of available years
@@ -712,13 +773,25 @@ def stage_index():
             o = json.load(open(op))
             entry['obs'] = o['counts']
         years.append(entry)
-    idx = {'schema': 'varuna.years.v1',
+    idx = {'schema': 'varuna.years.v2',
            'generated': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
            'note': ('per-year packs: GODAS T/S/u/v + ESA OC-CCI chl + archived '
                     'observations. O2 stays WOA23 climatology (no per-year product). '
                     'The base pack (../) is the live/current view.'),
+           # full range the pipeline CAN produce (GODAS 1980->, OC-CCI chl
+           # 1998->; chl is mandatory, so coverage starts 1998). The frontend
+           # lists this whole range; years not yet in `years[]` show as
+           # "staging" and become clickable as the pipeline publishes them.
+           'coverage': {'minYear': 1998,
+                        'maxYear': int(time.strftime('%Y')) - 1,
+                        'source': 'NCEP GODAS + ESA OC-CCI v6.0'},
            'years': years}
-    json.dump(idx, open(f'{YOUT}/index.json', 'w'), indent=1)
+    # atomic publish — a fields worker and an obs worker can stage
+    # concurrently, and the frontend polls this file; never let a reader
+    # catch a half-written JSON.
+    tmp = f'{YOUT}/.index.json.tmp.{os.getpid()}'
+    json.dump(idx, open(tmp, 'w'), indent=1)
+    os.replace(tmp, f'{YOUT}/index.json')
     log('index.json:', [y['year'] for y in years])
 
 # =============================================================================
@@ -730,8 +803,10 @@ if __name__ == '__main__':
     spec = args[0]
     what = args[1] if len(args) > 1 else 'all'
     if '-' in spec:
-        a, b = spec.split('-')
-        years = list(range(int(a), int(b) + 1))
+        a, b = map(int, spec.split('-'))
+        # descending ranges supported (e.g. 2025-1998) — newest years stage
+        # first so the most-requested archives become viewable soonest.
+        years = list(range(a, b + 1)) if a <= b else list(range(a, b - 1, -1))
     else:
         years = [int(spec)]
     for y in years:
@@ -739,5 +814,14 @@ if __name__ == '__main__':
             pack_year_fields(y)
         if what in ('all', 'obs'):
             pack_year_obs(y)
+        # stage the index after EVERY year so finished years become available
+        # immediately — a crash mid-run must never hide completed years.
+        stage_index()
+        # mirror into dist/ so a running `wrangler pages dev dist` serves the
+        # new pack without a rebuild (vite build copies public/ -> dist/).
+        dist_years = f'{ROOT}/dist/static/data/real/years'
+        if os.path.isdir(f'{ROOT}/dist/static/data/real'):
+            os.makedirs(dist_years, exist_ok=True)
+            os.system(f'cp -r {YOUT}/. {dist_years}/ 2>/dev/null')
     stage_index()
     log('DONE')

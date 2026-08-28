@@ -1,8 +1,157 @@
 {
- "schema": "varuna.years.v1",
- "generated": "2026-08-28T11:16:17Z",
+ "schema": "varuna.years.v2",
+ "generated": "2026-08-28T12:36:52Z",
  "note": "per-year packs: GODAS T/S/u/v + ESA OC-CCI chl + archived observations. O2 stays WOA23 climatology (no per-year product). The base pack (../) is the live/current view.",
+ "coverage": {
+  "minYear": 1998,
+  "maxYear": 2025,
+  "source": "NCEP GODAS + ESA OC-CCI v6.0"
+ },
  "years": [
+  {
+   "year": 2007,
+   "monthsReal": 12,
+   "fields": [
+    "sal",
+    "temp",
+    "u",
+    "v",
+    "chl"
+   ],
+   "bytes": 4683877
+  },
+  {
+   "year": 2008,
+   "monthsReal": 12,
+   "fields": [
+    "sal",
+    "temp",
+    "u",
+    "v",
+    "chl"
+   ],
+   "bytes": 4693104
+  },
+  {
+   "year": 2009,
+   "monthsReal": 12,
+   "fields": [
+    "sal",
+    "temp",
+    "u",
+    "v",
+    "chl"
+   ],
+   "bytes": 4699802
+  },
+  {
+   "year": 2010,
+   "monthsReal": 12,
+   "fields": [
+    "sal",
+    "temp",
+    "u",
+    "v",
+    "chl"
+   ],
+   "bytes": 4718520
+  },
+  {
+   "year": 2011,
+   "monthsReal": 12,
+   "fields": [
+    "sal",
+    "temp",
+    "u",
+    "v",
+    "chl"
+   ],
+   "bytes": 4753937
+  },
+  {
+   "year": 2012,
+   "monthsReal": 12,
+   "fields": [
+    "sal",
+    "temp",
+    "u",
+    "v",
+    "chl"
+   ],
+   "bytes": 4758717
+  },
+  {
+   "year": 2013,
+   "monthsReal": 12,
+   "fields": [
+    "sal",
+    "temp",
+    "u",
+    "v",
+    "chl"
+   ],
+   "bytes": 4710100
+  },
+  {
+   "year": 2014,
+   "monthsReal": 12,
+   "fields": [
+    "sal",
+    "temp",
+    "u",
+    "v",
+    "chl"
+   ],
+   "bytes": 4709172
+  },
+  {
+   "year": 2015,
+   "monthsReal": 12,
+   "fields": [
+    "sal",
+    "temp",
+    "u",
+    "v",
+    "chl"
+   ],
+   "bytes": 4681052
+  },
+  {
+   "year": 2016,
+   "monthsReal": 12,
+   "fields": [
+    "sal",
+    "temp",
+    "u",
+    "v",
+    "chl"
+   ],
+   "bytes": 4621588
+  },
+  {
+   "year": 2017,
+   "monthsReal": 12,
+   "fields": [
+    "sal",
+    "temp",
+    "u",
+    "v",
+    "chl"
+   ],
+   "bytes": 4666527
+  },
+  {
+   "year": 2018,
+   "monthsReal": 12,
+   "fields": [
+    "sal",
+    "temp",
+    "u",
+    "v",
+    "chl"
+   ],
+   "bytes": 4686177
+  },
   {
    "year": 2019,
    "monthsReal": 12,
@@ -13,7 +162,103 @@
     "v",
     "chl"
    ],
-   "bytes": 4633806
+   "bytes": 4633806,
+   "obs": {
+    "argo": 440,
+    "gliders": 0,
+    "moorings": 0,
+    "ctd": 23
+   }
+  },
+  {
+   "year": 2020,
+   "monthsReal": 12,
+   "fields": [
+    "sal",
+    "temp",
+    "u",
+    "v",
+    "chl"
+   ],
+   "bytes": 4640713
+  },
+  {
+   "year": 2021,
+   "monthsReal": 12,
+   "fields": [
+    "sal",
+    "temp",
+    "u",
+    "v",
+    "chl"
+   ],
+   "bytes": 4662464
+  },
+  {
+   "year": 2022,
+   "monthsReal": 12,
+   "fields": [
+    "sal",
+    "temp",
+    "u",
+    "v",
+    "chl"
+   ],
+   "bytes": 4627090
+  },
+  {
+   "year": 2023,
+   "monthsReal": 12,
+   "fields": [
+    "sal",
+    "temp",
+    "u",
+    "v",
+    "chl"
+   ],
+   "bytes": 4628432,
+   "obs": {
+    "argo": 343,
+    "gliders": 0,
+    "moorings": 4,
+    "ctd": 8
+   }
+  },
+  {
+   "year": 2024,
+   "monthsReal": 12,
+   "fields": [
+    "sal",
+    "temp",
+    "u",
+    "v",
+    "chl"
+   ],
+   "bytes": 4675504,
+   "obs": {
+    "argo": 362,
+    "gliders": 0,
+    "moorings": 9,
+    "ctd": 0
+   }
+  },
+  {
+   "year": 2025,
+   "monthsReal": 12,
+   "fields": [
+    "sal",
+    "temp",
+    "u",
+    "v",
+    "chl"
+   ],
+   "bytes": 4640958,
+   "obs": {
+    "argo": 404,
+    "gliders": 0,
+    "moorings": 14,
+    "ctd": 33
+   }
   }
  ]
 }
