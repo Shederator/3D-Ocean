@@ -3,7 +3,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vite build",
+    "build": "vite build && node tools/fix_routes.mjs",
     "test": "node --experimental-strip-types --test tests/*.test.ts",
     "preview": "wrangler pages dev",
     "deploy": "npm run build && wrangler pages deploy",

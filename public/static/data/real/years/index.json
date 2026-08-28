@@ -1,6 +1,6 @@
 {
  "schema": "varuna.years.v2",
- "generated": "2026-08-28T14:00:45Z",
+ "generated": "2026-08-28T20:25:39Z",
  "note": "per-year packs: GODAS T/S/u/v + ESA OC-CCI chl + archived observations. O2 stays WOA23 climatology (no per-year product). The base pack (../) is the live/current view.",
  "coverage": {
   "minYear": 1998,
@@ -162,7 +162,13 @@
     "v",
     "chl"
    ],
-   "bytes": 4718520
+   "bytes": 4718520,
+   "obs": {
+    "argo": 354,
+    "gliders": 0,
+    "moorings": 0,
+    "ctd": 0
+   }
   },
   {
    "year": 2011,
@@ -174,7 +180,13 @@
     "v",
     "chl"
    ],
-   "bytes": 4753937
+   "bytes": 4753937,
+   "obs": {
+    "argo": 421,
+    "gliders": 0,
+    "moorings": 0,
+    "ctd": 1
+   }
   },
   {
    "year": 2012,
@@ -186,7 +198,13 @@
     "v",
     "chl"
    ],
-   "bytes": 4758717
+   "bytes": 4758717,
+   "obs": {
+    "argo": 436,
+    "gliders": 0,
+    "moorings": 0,
+    "ctd": 0
+   }
   },
   {
    "year": 2013,
@@ -198,7 +216,13 @@
     "v",
     "chl"
    ],
-   "bytes": 4710100
+   "bytes": 4710100,
+   "obs": {
+    "argo": 447,
+    "gliders": 0,
+    "moorings": 0,
+    "ctd": 0
+   }
   },
   {
    "year": 2014,
@@ -210,7 +234,13 @@
     "v",
     "chl"
    ],
-   "bytes": 4709172
+   "bytes": 4709172,
+   "obs": {
+    "argo": 491,
+    "gliders": 0,
+    "moorings": 0,
+    "ctd": 0
+   }
   },
   {
    "year": 2015,
@@ -222,7 +252,13 @@
     "v",
     "chl"
    ],
-   "bytes": 4681052
+   "bytes": 4681052,
+   "obs": {
+    "argo": 474,
+    "gliders": 0,
+    "moorings": 0,
+    "ctd": 16
+   }
   },
   {
    "year": 2016,
@@ -234,7 +270,13 @@
     "v",
     "chl"
    ],
-   "bytes": 4621588
+   "bytes": 4621588,
+   "obs": {
+    "argo": 541,
+    "gliders": 0,
+    "moorings": 0,
+    "ctd": 0
+   }
   },
   {
    "year": 2017,

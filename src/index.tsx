@@ -46,6 +46,10 @@ const page = `<!DOCTYPE html>
 </body>
 </html>`
 
-app.get('/', (c) => c.html(page))
+// The 3D explorer lives at /app — the root (/) serves the static landing page
+// (public/index.html, Next.js export) directly from the Pages CDN via
+// _routes.json exclusion. Trailing-slash variant covered too.
+app.get('/app', (c) => c.html(page))
+app.get('/app/', (c) => c.html(page))
 
 export default app
