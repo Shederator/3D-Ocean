@@ -1,6 +1,6 @@
 {
  "schema": "varuna.years.v2",
- "generated": "2026-08-28T20:25:39Z",
+ "generated": "2026-08-28T20:58:29Z",
  "note": "per-year packs: GODAS T/S/u/v + ESA OC-CCI chl + archived observations. O2 stays WOA23 climatology (no per-year product). The base pack (../) is the live/current view.",
  "coverage": {
   "minYear": 1998,
@@ -18,7 +18,13 @@
     "v",
     "chl"
    ],
-   "bytes": 4667647
+   "bytes": 4667647,
+   "obs": {
+    "argo": 0,
+    "gliders": 0,
+    "moorings": 0,
+    "ctd": 0
+   }
   },
   {
    "year": 1999,
@@ -30,7 +36,13 @@
     "v",
     "chl"
    ],
-   "bytes": 4677894
+   "bytes": 4677894,
+   "obs": {
+    "argo": 2,
+    "gliders": 0,
+    "moorings": 0,
+    "ctd": 0
+   }
   },
   {
    "year": 2000,
@@ -42,7 +54,13 @@
     "v",
     "chl"
    ],
-   "bytes": 4707819
+   "bytes": 4707819,
+   "obs": {
+    "argo": 6,
+    "gliders": 0,
+    "moorings": 0,
+    "ctd": 43
+   }
   },
   {
    "year": 2001,
@@ -54,7 +72,13 @@
     "v",
     "chl"
    ],
-   "bytes": 4657567
+   "bytes": 4657567,
+   "obs": {
+    "argo": 22,
+    "gliders": 0,
+    "moorings": 0,
+    "ctd": 0
+   }
   },
   {
    "year": 2002,
@@ -66,7 +90,13 @@
     "v",
     "chl"
    ],
-   "bytes": 4724052
+   "bytes": 4724052,
+   "obs": {
+    "argo": 60,
+    "gliders": 0,
+    "moorings": 0,
+    "ctd": 0
+   }
   },
   {
    "year": 2003,
@@ -78,7 +108,13 @@
     "v",
     "chl"
    ],
-   "bytes": 4649745
+   "bytes": 4649745,
+   "obs": {
+    "argo": 115,
+    "gliders": 0,
+    "moorings": 0,
+    "ctd": 21
+   }
   },
   {
    "year": 2004,
@@ -90,7 +126,13 @@
     "v",
     "chl"
    ],
-   "bytes": 4636650
+   "bytes": 4636650,
+   "obs": {
+    "argo": 188,
+    "gliders": 0,
+    "moorings": 0,
+    "ctd": 21
+   }
   },
   {
    "year": 2005,
@@ -102,7 +144,13 @@
     "v",
     "chl"
    ],
-   "bytes": 4644009
+   "bytes": 4644009,
+   "obs": {
+    "argo": 233,
+    "gliders": 0,
+    "moorings": 0,
+    "ctd": 0
+   }
   },
   {
    "year": 2006,
@@ -114,7 +162,13 @@
     "v",
     "chl"
    ],
-   "bytes": 4668684
+   "bytes": 4668684,
+   "obs": {
+    "argo": 269,
+    "gliders": 0,
+    "moorings": 0,
+    "ctd": 0
+   }
   },
   {
    "year": 2007,
@@ -126,7 +180,13 @@
     "v",
     "chl"
    ],
-   "bytes": 4683877
+   "bytes": 4683877,
+   "obs": {
+    "argo": 318,
+    "gliders": 0,
+    "moorings": 0,
+    "ctd": 37
+   }
   },
   {
    "year": 2008,
@@ -138,7 +198,13 @@
     "v",
     "chl"
    ],
-   "bytes": 4693104
+   "bytes": 4693104,
+   "obs": {
+    "argo": 314,
+    "gliders": 0,
+    "moorings": 0,
+    "ctd": 0
+   }
   },
   {
    "year": 2009,
@@ -150,7 +216,13 @@
     "v",
     "chl"
    ],
-   "bytes": 4699802
+   "bytes": 4699802,
+   "obs": {
+    "argo": 321,
+    "gliders": 0,
+    "moorings": 0,
+    "ctd": 0
+   }
   },
   {
    "year": 2010,
