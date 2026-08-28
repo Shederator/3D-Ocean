@@ -19,7 +19,7 @@
 //   · The bot token lives ONLY on the server (Cloudflare secret) — the
 //     browser talks to /api/telegram/* and never sees it.
 // ============================================================================
-import { TIME, timeOfStep, stepPhase } from './ocean-model.js';
+import { TIME, timeOfStep, stepPhase, isCurrentYearView } from './ocean-model.js';
 import { envIndices, basinOutlook } from './predict.js';
 import { Hazard, imdCat } from './hazard.js';
 import { toast } from './ui.js';
@@ -29,7 +29,7 @@ const pad2 = n => String(n).padStart(2, '0');
 const MON = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
 const fmtPentad = i => {
   const d = timeOfStep(i);
-  return `${pad2(d.getUTCDate())} ${MON[d.getUTCMonth()]} ${TIME.year}`;
+  return `${pad2(d.getUTCDate())} ${MON[d.getUTCMonth()]} ${TIME.viewYear}`;
 };
 const fmtTau = (i, tauH) => {
   const d = new Date(timeOfStep(i).getTime() + tauH * 3600e3);
@@ -303,7 +303,9 @@ ${block(fishL)}
   async _tgFetchStatus(force = false) {
     if (!force && this._tgStatus && performance.now() - this._tgAt < 60e3) return this._tgStatus;
     try {
-      const live = this.state ? this.buildBulletin(TIME.nowIndex).text : '';
+      // Only attach a live report when the CURRENT year's real fields are
+      // loaded — an archive year must never leak into Telegram.
+      const live = this.state && isCurrentYearView() ? this.buildBulletin(TIME.nowIndex).text : '';
       const r = await fetch('/api/telegram/status', {
         method: 'POST', headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ live_report: live })
@@ -317,6 +319,7 @@ ${block(fishL)}
   /** One on-duty digest per operator per day, for the live NOW pentad. */
   _dailyDigest() {
     if (!this.auto || !this.state) return;
+    if (!isCurrentYearView()) return;   // archive year loaded — fields are historical
     const today = new Date().toISOString().slice(0, 10);
     const key = `daily|${today}`;
     if (this._sent[key]) return;
@@ -329,6 +332,7 @@ ${block(fishL)}
    *  unique live bulletin, warnings and above only. */
   checkLiveAlert() {
     if (!this.auto || !this.state) return;
+    if (!isCurrentYearView()) return;   // never alert from an archive year's fields
     const b = this.buildBulletin(TIME.nowIndex);
     if (b.level < 2) return;                              // watch/info: never auto
     if (this._sent[b.key]) return;                        // already reported once
@@ -417,6 +421,7 @@ ${block(fishL)}
 
     // The Telegram card ALWAYS deals in the LIVE "now" bulletin — what field
     // teams would actually receive — independent of the explored timestamp.
+    const liveView = isCurrentYearView();
     const liveIdx = TIME.nowIndex;
     const liveBulletin = this.buildBulletin(liveIdx);
     // Render the message the way Telegram will: keep the tags Telegram itself
@@ -427,7 +432,7 @@ ${block(fishL)}
       .replace(/<[^>]*>/g, '')
       .replace(/\u0001(\/?)(b|i|blockquote)\u0002/g, '<$1$2>');
     const alreadySent = !!this._sent[liveBulletin.key];
-    const exploring = idx !== liveIdx;
+    const exploring = idx !== liveIdx || !liveView;
 
     body.innerHTML = `
       <div class="hz-timestamp">
@@ -448,8 +453,8 @@ ${block(fishL)}
           <div class="hz-action"><i class="fa-solid fa-bullhorn"></i>${a.action}</div>
         </div>`).join('')}
 
-      ${sec('fa-paper-plane', 'Telegram alerts', fmtPentad(liveIdx))}
-      <div class="hz-card lvl-info" id="tg-card">
+      ${sec('fa-paper-plane', 'Telegram alerts', liveView ? fmtPentad(liveIdx) : 'archive view')}
+      ${liveView ? `<div class="hz-card lvl-info" id="tg-card">
         <div id="tg-status-row" class="tg-status"><i class="fa-solid fa-circle-notch fa-spin"></i> Checking bot…</div>
         ${exploring ? `<div class="tg-pin"><i class="fa-solid fa-thumbtack"></i> Alerts always describe <b>today</b> (${fmtPentad(liveIdx)}), not the date you are exploring.</div>` : ''}
         <div class="tg-controls">
@@ -467,10 +472,13 @@ ${block(fishL)}
         <details class="hz-details"><summary><i class="fa-solid fa-chevron-right hz-chev"></i>Preview the message</summary>
           <div class="tg-preview">${preview}</div>
         </details>
-      </div>
+      </div>` : `<div class="hz-card lvl-info" id="tg-card">
+        <div class="tg-pin"><i class="fa-solid fa-box-archive"></i> Viewing the <b>${TIME.viewYear}</b> archive — these advisories replay that year's real ocean state, not live conditions. Telegram alerts stay pinned to the current year and are paused while browsing history.</div>
+      </div>`}
       <div class="hz-source"><i class="fa-solid fa-shield-halved"></i> Each bulletin sent once \u00b7 no repeats</div>`;
 
-    // ---- interactions ----
+    // ---- interactions (Telegram controls only exist in live view) ----
+    if (!liveView) { if (refresh) body.scrollTop = keepScroll; return; }
     document.getElementById('tg-auto').onclick = e => {
       this.auto = !this.auto;
       localStorage.setItem('varuna_tg_auto', this.auto ? '1' : '0');
@@ -482,7 +490,14 @@ ${block(fishL)}
       btn.disabled = true;
       btn.innerHTML = '<i class="fa-solid fa-circle-notch fa-spin"></i> Sending…';
       // Manual send is ALSO pinned to the live "now" bulletin — field teams
-      // must never receive a message about an explored/scrubbed date.
+      // must never receive a message about an explored/scrubbed date, and
+      // never one computed from an archive year's fields.
+      if (!isCurrentYearView()) {
+        toast('Archive year loaded — return to the current year to send alerts', 'fa-box-archive');
+        btn.disabled = false;
+        btn.innerHTML = '<i class="fa-solid fa-paper-plane"></i> Send now';
+        return;
+      }
       const b = this.buildBulletin(TIME.nowIndex);
       await this._send(b.text, [b.key], { silent: false, label: 'manual live bulletin' });
       btn.disabled = false;

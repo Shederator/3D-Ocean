@@ -42,7 +42,7 @@ const pad2 = n => String(n).padStart(2, '0');
 const MON = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
 const fmtPentad = i => {
   const d = timeOfStep(i);
-  return `${pad2(d.getUTCDate())} ${MON[d.getUTCMonth()]} ${TIME.year}`;
+  return `${pad2(d.getUTCDate())} ${MON[d.getUTCMonth()]} ${TIME.viewYear}`;
 };
 
 // IMD tropical-cyclone classification by max sustained wind (kt)
@@ -399,6 +399,40 @@ export const Hazard = {
     if (this.coneGroup) this.coneGroup.visible = this.visible.cone;
     if (this.tchpMesh) this.tchpMesh.visible = this.visible.tchp;
     if (this.ogpMesh) this.ogpMesh.visible = this.visible.ogp;
+  },
+
+  /**
+   * TIME MACHINE hook — the field samplers just swapped to a different
+   * year's data and predict.js field caches were invalidated by the caller.
+   * Reset every pentad-keyed guard so the 3D layer, badge and panel all
+   * regenerate from the selected year's genuine fields, and highlight that
+   * season's observed best tracks when the reference layer is on.
+   */
+  onYearChange() {
+    this._livePentad = -1;
+    this._sysPentad = -1;
+    this._badgePentad = -1;
+    this.systems = null;
+    // reference layer: in a past year, emphasise that season's real storms
+    const vy = TIME.viewYear;
+    const past = vy !== TIME.year;
+    for (const s of this.storms) {
+      if (!s._group) continue;
+      const mine = past && s.season === vy;
+      for (const child of s._group.children) {
+        if (child.material && child.material.opacity !== undefined && child.type === 'Line') {
+          child.material.opacity = past ? (mine ? 0.95 : 0.14) : 0.55;
+        }
+      }
+    }
+    this.updateBadge();
+    if (this.group.visible) {
+      this.rebuildLive();
+      if (this.visible.tchp) this.paintTCHP();
+      if (this.visible.ogp) this.paintOGP();
+    }
+    const panel = document.getElementById('hazard-panel');
+    if (panel && panel.classList.contains('open')) this.renderPanel(true);
   },
 
   /** Called on every timeline change: regenerate every prediction. */

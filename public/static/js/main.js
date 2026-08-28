@@ -3,8 +3,10 @@
 // ============================================================================
 import * as THREE from 'three';
 import {
-  VARIABLES, VAR_INDEX, TIME, tNorm, fieldSampleJS, toGeo, ANOM_PALETTE, DOMAIN, loadRealData
+  VARIABLES, VAR_INDEX, TIME, tNorm, fieldSampleJS, toGeo, ANOM_PALETTE, DOMAIN, loadRealData,
+  loadYearData, loadYearsIndex, isCurrentYearView, YEARS, REAL
 } from './ocean-model.js';
+import { invalidateFieldCaches } from './predict.js';
 import { Bathy } from './bathy.js';
 import { buildFleet, refreshFleet, refreshFixes, Fleet } from './instruments.js';
 import { Scene } from './scene.js';
@@ -28,6 +30,7 @@ const bootStatus = (msg, pct) => {
 
 const state = {
   varId: 'temp', mode: 'slice', depth: 2, timeIdx: TIME.nowIndex,
+  year: TIME.year, yearLoading: false,
   palette: 'thermal', reversed: false, anomaly: false,
   playing: false, playSpeed: 1, playAcc: 0, loop: true,
   opacity: 0.85, selected: null, inspTab: 'profile',
@@ -122,14 +125,14 @@ const actions = {
     requestAnimationFrame(step);
   },
   setTimeIndex(i) {
-    const wasOutlook = state.timeIdx > TIME.nowIndex;
+    const wasOutlook = isCurrentYearView() && state.timeIdx > TIME.nowIndex;
     state.timeIdx = Math.max(0, Math.min(TIME.steps - 1, i));
     const tn = tNorm(state.timeIdx);
     Fields.setTime(tn);
     Particles.setTime(tn);
     Markers.setTime(state.timeIdx);   // platforms move along their REAL fixes
     // Honest-semantics notice the first time playback crosses into the future
-    const isOutlookNow = state.timeIdx > TIME.nowIndex;
+    const isOutlookNow = isCurrentYearView() && state.timeIdx > TIME.nowIndex;
     if (isOutlookNow && !wasOutlook && !state._outlookToastShown) {
       state._outlookToastShown = true;
       toast('Seasonal OUTLOOK — fields show the real WOA/GODAS/MODIS monthly climatology for these dates; platforms hold at their newest real fix (future positions are unknowable)', 'fa-cloud-sun');
@@ -334,13 +337,82 @@ const actions = {
       on ? 'fa-hand' : 'fa-rotate');
     return on;
   },
-  startTour() { tour.start(); }
+  startTour() { tour.start(); },
+
+  // ---------------------------------------------------- TIME MACHINE
+  /**
+   * Switch the whole platform to a different year. Everything follows:
+   * fields (T/S/currents/chl — GODAS + ESA CCI for that year), particles,
+   * observation fleet (that year's archived Argo/glider/RAMA/CTD), hazard
+   * predictions (field caches invalidated, observed storms of that season),
+   * advisories and the timeline chrome. Passing the current wall-clock year
+   * restores the live view.
+   */
+  async setYear(y) {
+    y = +y;
+    if (state.yearLoading || y === TIME.viewYear) return;
+    const live = y === TIME.year;
+    state.yearLoading = true;
+    refreshTimeUI(UI);
+    if (typeof UI.refreshYearUI === 'function') UI.refreshYearUI();  // spinner on
+    const wasPlaying = state.playing;
+    state.playing = false;
+    try {
+      // 1) fields + fleet stream in parallel (decoded year packs are cached
+      //    in memory — revisiting a year is instant)
+      const [, fleet] = await Promise.all([
+        loadYearData(live ? null : y),
+        buildFleet(live ? null : y)
+      ]);
+      state.year = TIME.viewYear;
+      // 2) swap the fleet arrays in place (buildFleet already mutated Fleet)
+      void fleet;
+      // 3) GPU textures now read the new REAL atlases
+      Fields.rebuildDataTextures();
+      Fields.setVariable(state.varId);
+      state.isoDirty = true;
+      // 4) every field-derived prediction cache is stale
+      invalidateFieldCaches();
+      Hazard.onYearChange();
+      // 5) markers rebuild from the new fleet; selection can't survive a swap
+      state.selected = null;
+      document.getElementById('inspector').classList.remove('open');
+      Markers.rebuild();
+      Markers.setTime(state.timeIdx);
+      // 6) particles re-sample the new current field
+      Particles.setTime(tNorm(state.timeIdx));
+      Particles.setDepth(Math.max(2, state.depth));
+      // 7) UI refresh — timeline chrome, stats, analysis, advisories
+      actions.refreshCounts();
+      refreshTimeUI(UI);
+      refreshStats(UI);
+      Analysis.refresh();
+      Advisory.onTimeChange();
+      if (typeof UI.refreshYearUI === 'function') UI.refreshYearUI();
+      const mr = REAL.meta?.monthsReal;
+      toast(live
+        ? `Back to ${TIME.year} — live analysis + seasonal outlook`
+        : `Year ${y} — real GODAS/ESA-CCI fields${mr && mr < 12 ? ` (${mr} months of data)` : ''} · ${Fleet.argo.length} Argo · ${Fleet.moorings.length} RAMA · ${Fleet.ctd.length} CTD from the ${y} archive`,
+        'fa-clock-rotate-left');
+    } catch (e) {
+      console.error('year switch failed:', e);
+      toast(`Year ${y}: ${e.message}`, 'fa-triangle-exclamation');
+    } finally {
+      state.yearLoading = false;
+      state.playing = wasPlaying;
+      refreshTimeUI(UI);
+      if (typeof UI.refreshYearUI === 'function') UI.refreshYearUI();  // spinner off
+    }
+  }
 };
 
 // ------------------------------------------------------- live data sync
 // The app boots instantly from the shipped GDAC snapshot, then transparently
 // reconciles the fleet against the live ERDDAP feed (edge-cached by the API).
 async function liveSync() {
+  // Live GDAC sync only makes sense for the CURRENT year's fleet — a
+  // historical archive must never be polluted with today's positions.
+  if (!isCurrentYearView()) return;
   try {
     const updated = await refreshFleet();
     if (!updated) { hydrateMissing(); return; }   // snapshot current — still backfill any gaps
@@ -369,7 +441,7 @@ async function liveSync() {
 // a few at a time, without ever blocking the UI thread.
 let _hydratingAll = false;
 async function hydrateMissing() {
-  if (_hydratingAll) return;
+  if (_hydratingAll || !isCurrentYearView()) return;
   _hydratingAll = true;
   try {
     const pending = Fleet.argo.filter(f =>
@@ -419,7 +491,8 @@ async function hydrateMissing() {
 // without movement history when the live GDAC has fixes for it.
 const _hydrated = new Set();
 async function hydrateProfile(inst) {
-  if (inst.kind !== 'argo' || !inst.wmo) return;
+  // archived fleets are frozen history — never overwrite them with live data
+  if (inst.kind !== 'argo' || !inst.wmo || !isCurrentYearView()) return;
   const thinTraj = !inst.trajectory || inst.trajectory.length < 2;
   if (_hydrated.has(inst.wmo) && !inst.needsHydration && !thinTraj) return;
   _hydrated.add(inst.wmo);
@@ -463,6 +536,10 @@ function restoreFromHash() {
   if (!location.hash || location.hash.length < 3) return false;
   try {
     const p = new URLSearchParams(location.hash.slice(1));
+    if (p.has('y')) {
+      const y = +p.get('y');
+      if (y && y !== TIME.year) actions.setYear(y);   // async — fields swap in when loaded
+    }
     if (p.get('a') === '1') actions.toggleAnomaly();
     if (p.has('v') && VAR_INDEX[p.get('v')] !== undefined) actions.setVariable(p.get('v'));
     if (p.has('p')) actions.setPalette(p.get('p'));
@@ -491,7 +568,8 @@ async function boot() {
     await Promise.all([
       Bathy.load().then(() => tick('Real bathymetry ready (ETOPO)')),
       loadRealData().then(() => tick('Real climatology atlases ready (WOA23 · GODAS · MODIS)')),
-      buildFleet().then(() => tick('Real observation fleet ready (Argo · gliders · RAMA · CTD)'))
+      buildFleet().then(() => tick('Real observation fleet ready (Argo · gliders · RAMA · CTD)')),
+      loadYearsIndex().catch(() => [])   // time-machine year list (non-fatal)
     ]);
 
     bootStatus('Building 3D scene — terrain & water…', 45);

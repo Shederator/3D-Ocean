@@ -18,7 +18,7 @@ import { Hono } from 'hono'
 // @ts-ignore — plain JS module without types
 import {
   DOMAIN, TIME, VARIABLES, timeOfStep, tNorm, fieldValue, tempF, loadRealData, REAL,
-  refreshTimeNow
+  refreshTimeNow, getYearPack, loadYearsIndex
 } from '../public/static/js/ocean-model.js'
 
 export const api = new Hono()
@@ -37,6 +37,12 @@ const inDomain = (lon: number, lat: number) =>
 
 const VAR_IDS = VARIABLES.map((v: any) => v.id)
 
+// pentad start timestamp, honest to the requested archive year
+const stepISO = (i: number, year: number | null) =>
+  year == null
+    ? timeOfStep(i).toISOString()
+    : new Date(Date.UTC(year, 0, 1) + i * TIME.stepDays * 86400e3).toISOString()
+
 // ---- lazy one-time load of the real atlases (per Worker isolate) ----------
 let loadPromise: Promise<void> | null = null
 function ensureData(c: any): Promise<void> {
@@ -49,6 +55,33 @@ function ensureData(c: any): Promise<void> {
     })
   }
   return loadPromise
+}
+
+// ---- optional per-year sampling (time machine) -----------------------------
+// `year=<archive year>` on the field endpoints samples that year's genuine
+// GODAS / ESA-CCI pack instead of the live climatology. Packs are decoded
+// once per Worker isolate and NEVER swap the global samplers, so concurrent
+// requests for different years cannot interfere.
+async function samplerFor(c: any): Promise<{ sampler: any; year: number | null; provenance: string } | { error: string }> {
+  await ensureData(c)
+  const raw = c.req.query('year')
+  if (raw === undefined || raw === '' || +raw === TIME.year)
+    return { sampler: REAL.sampler, year: null, provenance: 'REAL: WOA23 / GODAS / MODIS-Uitz packed climatology atlases' }
+  const y = Math.round(+raw)
+  if (!isFinite(y)) return { error: 'year must be a number' }
+  const base = new URL('/static/data/real', c.req.url).toString()
+  const years = await loadYearsIndex(base)
+  const entry = years.find((e: any) => (typeof e === 'number' ? e : e.year) === y)
+  if (!entry) return { error: `year ${y} is not in the archive — GET /api/years for the list` }
+  try {
+    const pack = await getYearPack(y, base)
+    return {
+      sampler: pack.sampler, year: y,
+      provenance: `REAL: NCEP GODAS ${y} reanalysis (T/S/u/v) + ESA OC-CCI v6.0 ${y} chlorophyll; O\u2082 = WOA23 climatology (no per-year gridded product exists)`
+    }
+  } catch (e: any) {
+    return { error: `year ${y}: ${e.message}` }
+  }
 }
 
 // --------------------------------------------------------------- capabilities
@@ -78,12 +111,25 @@ api.get('/capabilities', (c) => {
       { id: 'etopo', name: 'ETOPO bathymetry 0.125°', kind: 'static', format: 'int16 binary grid', status: 'REAL, shipped' }
     ],
     endpoints: {
-      point: '/api/point?lon=&lat=&var=temp&t=47&dmax=2000',
-      section: '/api/section?lonA=&latA=&lonB=&latB=&var=temp&t=47&nx=60&nz=30&dmax=2000',
-      areaStats: '/api/area-stats?lon0=&lat0=&lon1=&lat1=&var=temp&depth=50&t=47',
-      timeseries: '/api/timeseries?lon=&lat=&var=temp&depth=50',
+      years: '/api/years',
+      point: '/api/point?lon=&lat=&var=temp&t=47&dmax=2000[&year=2021]',
+      section: '/api/section?lonA=&latA=&lonB=&latB=&var=temp&t=47&nx=60&nz=30&dmax=2000[&year=2021]',
+      areaStats: '/api/area-stats?lon0=&lat0=&lon1=&lat1=&var=temp&depth=50&t=47[&year=2021]',
+      timeseries: '/api/timeseries?lon=&lat=&var=temp&depth=50[&year=2021]',
       hazardTracks: '/api/hazards/tracks'
     }
+  })
+})
+
+// --------------------------------------------------------------- year archive
+api.get('/years', async (c) => {
+  const base = new URL('/static/data/real', c.req.url).toString()
+  const years = await loadYearsIndex(base)
+  return c.json({
+    schema: 'varuna.years.v1',
+    current_year: TIME.year,
+    years,
+    note: 'Each archive year is a genuine per-year data pack: NCEP GODAS reanalysis (temp/sal/u/v), ESA OC-CCI v6.0 chlorophyll, and that year\u2019s Argo/glider/RAMA/CTD observations. Pass year=<y> to /api/point, /api/section, /api/area-stats or /api/timeseries to sample it.'
   })
 })
 
@@ -96,23 +142,24 @@ api.get('/point', async (c) => {
   if (!isFinite(lon) || !isFinite(lat)) return bad(c, 'lon & lat required')
   if (!inDomain(lon, lat)) return bad(c, 'point outside model domain')
   if (!VAR_IDS.includes(varId)) return bad(c, `var must be one of ${VAR_IDS.join(',')}`)
-  await ensureData(c)
+  const sf = await samplerFor(c)
+  if ('error' in sf) return bad(c, sf.error)
   const tn = tNorm(t)
   const depths: number[] = []
   const values: number[] = []
   for (let k = 0; k < 60; k++) {
     const d = 2 + (dmax - 2) * Math.pow(k / 59, 1.7)   // stretched levels like real z-grids
     depths.push(+d.toFixed(1))
-    values.push(+fieldValue(varId, lon, lat, d, tn).toFixed(4))
+    values.push(+sf.sampler.value(varId, lon, lat, d, tn).toFixed(4))
   }
   const v = VARIABLES.find((x: any) => x.id === varId)
   return c.json({
     schema: 'varuna.point.v2',
-    request: { lon, lat, var: varId, t },
-    time: timeOfStep(t).toISOString(),
+    request: { lon, lat, var: varId, t, ...(sf.year ? { year: sf.year } : {}) },
+    time: stepISO(t, sf.year),
     variable: { id: varId, units: v.unit, long_name: v.name },
     depth_m: depths, values,
-    provenance: 'REAL: WOA23 / GODAS / MODIS-Uitz packed climatology atlases (see /static/data/real/grid_meta.json)'
+    provenance: sf.provenance
   })
 })
 
@@ -128,7 +175,8 @@ api.get('/section', async (c) => {
   if (![lonA, latA, lonB, latB].every(isFinite)) return bad(c, 'lonA latA lonB latB required')
   if (!inDomain(lonA, latA) || !inDomain(lonB, latB)) return bad(c, 'endpoints outside model domain')
   if (!VAR_IDS.includes(varId)) return bad(c, `var must be one of ${VAR_IDS.join(',')}`)
-  await ensureData(c)
+  const sf = await samplerFor(c)
+  if ('error' in sf) return bad(c, sf.error)
   const tn = tNorm(t)
   const along: number[] = [], depths: number[] = []
   for (let i = 0; i < nx; i++) along.push(i / (nx - 1))
@@ -139,17 +187,17 @@ api.get('/section', async (c) => {
     for (let i = 0; i < nx; i++) {
       const s = along[i]
       const lon = lonA + (lonB - lonA) * s, lat = latA + (latB - latA) * s
-      row.push(+fieldValue(varId, lon, lat, Math.max(2, depths[k]), tn).toFixed(4))
+      row.push(+sf.sampler.value(varId, lon, lat, Math.max(2, depths[k]), tn).toFixed(4))
     }
     values.push(row)
   }
   return c.json({
     schema: 'varuna.section.v2',
-    request: { A: [lonA, latA], B: [lonB, latB], var: varId, t, nx, nz, dmax },
-    time: timeOfStep(t).toISOString(),
+    request: { A: [lonA, latA], B: [lonB, latB], var: varId, t, nx, nz, dmax, ...(sf.year ? { year: sf.year } : {}) },
+    time: stepISO(t, sf.year),
     along_fraction: along, depth_m: depths, values,
     note: 'values[k][i]: depth level k × along-track i · seafloor masking is client-side against the shipped bathymetry',
-    provenance: 'REAL: WOA23 / GODAS / MODIS-Uitz packed climatology atlases'
+    provenance: sf.provenance
   })
 })
 
@@ -162,7 +210,8 @@ api.get('/area-stats', async (c) => {
   const t = Math.max(0, Math.min(TIME.steps - 1, Math.round(num(c.req.query('t'), TIME.nowIndex))))
   if (![lon0, lat0, lon1, lat1].every(isFinite)) return bad(c, 'lon0 lat0 lon1 lat1 required')
   if (!VAR_IDS.includes(varId)) return bad(c, `var must be one of ${VAR_IDS.join(',')}`)
-  await ensureData(c)
+  const sf = await samplerFor(c)
+  if ('error' in sf) return bad(c, sf.error)
   const tn = tNorm(t)
   let sum = 0, sum2 = 0, mn = Infinity, mx = -Infinity, n = 0
   const NX = 30, NY = 30
@@ -171,7 +220,7 @@ api.get('/area-stats', async (c) => {
     for (let i = 0; i <= NX; i++) {
       const lon = lon0 + ((lon1 - lon0) * i) / NX
       if (!inDomain(lon, lat)) continue
-      const val = fieldValue(varId, lon, lat, Math.max(2, depth), tn)
+      const val = sf.sampler.value(varId, lon, lat, Math.max(2, depth), tn)
       if (!isFinite(val)) continue
       sum += val; sum2 += val * val; n++
       if (val < mn) mn = val
@@ -181,15 +230,15 @@ api.get('/area-stats', async (c) => {
   const mean = n ? sum / n : 0
   return c.json({
     schema: 'varuna.areastats.v2',
-    request: { bbox: [lon0, lat0, lon1, lat1], var: varId, depth, t },
-    time: timeOfStep(t).toISOString(),
+    request: { bbox: [lon0, lat0, lon1, lat1], var: varId, depth, t, ...(sf.year ? { year: sf.year } : {}) },
+    time: stepISO(t, sf.year),
     stats: {
       mean: +mean.toFixed(4),
       std: +(n > 1 ? Math.sqrt(Math.max(0, sum2 / n - mean * mean)) : 0).toFixed(4),
       min: +mn.toFixed(4), max: +mx.toFixed(4), n
     },
     caveat: 'no bathymetry mask in the Worker (grid is client-side) — mask against the wet-cell field client-side for exact ocean-only stats',
-    provenance: 'REAL: WOA23 / GODAS / MODIS-Uitz packed climatology atlases'
+    provenance: sf.provenance
   })
 })
 
@@ -201,17 +250,20 @@ api.get('/timeseries', async (c) => {
   if (!isFinite(lon) || !isFinite(lat)) return bad(c, 'lon & lat required')
   if (!inDomain(lon, lat)) return bad(c, 'point outside model domain')
   if (!VAR_IDS.includes(varId)) return bad(c, `var must be one of ${VAR_IDS.join(',')}`)
-  await ensureData(c)
+  const sf = await samplerFor(c)
+  if ('error' in sf) return bad(c, sf.error)
   const times: string[] = [], values: number[] = []
+  const y0 = sf.year ?? timeOfStep(0).getUTCFullYear()
   for (let i = 0; i < TIME.steps; i++) {
-    times.push(timeOfStep(i).toISOString().slice(0, 10))
-    values.push(+fieldValue(varId, lon, lat, depth, tNorm(i)).toFixed(4))
+    const d = new Date(Date.UTC(y0, 0, 1) + i * TIME.stepDays * 86400e3)
+    times.push(d.toISOString().slice(0, 10))
+    values.push(+sf.sampler.value(varId, lon, lat, depth, tNorm(i)).toFixed(4))
   }
   return c.json({
     schema: 'varuna.timeseries.v2',
-    request: { lon, lat, var: varId, depth },
+    request: { lon, lat, var: varId, depth, ...(sf.year ? { year: sf.year } : {}) },
     time: times, values,
-    provenance: 'REAL: WOA23 / GODAS / MODIS-Uitz monthly climatology interpolated to pentads'
+    provenance: sf.provenance
   })
 })
 
@@ -435,7 +487,8 @@ api.get('/hazards/tracks', async (c) => {
 // Cyclone heat potential on a coarse grid — the genesis-potential product
 api.get('/hazards/tchp', async (c) => {
   const t = Math.max(0, Math.min(TIME.steps - 1, Math.round(num(c.req.query('t'), TIME.nowIndex))))
-  await ensureData(c)
+  const sf = await samplerFor(c)
+  if ('error' in sf) return bad(c, sf.error)
   const tn = tNorm(t)
   const NX = 60, NY = 47
   const lons: number[] = [], lats: number[] = []
@@ -448,7 +501,7 @@ api.get('/hazards/tchp', async (c) => {
       // ρcp ∫(T−26)dz down to 300 m
       let s = 0
       for (let d = 5; d <= 300; d += 15) {
-        const T = tempF(lons[i], lats[j], d, tn)
+        const T = sf.sampler.value('temp', lons[i], lats[j], d, tn)
         if (!isFinite(T) || T <= 26) break
         s += (T - 26) * 15
       }
@@ -458,10 +511,13 @@ api.get('/hazards/tchp', async (c) => {
   }
   return c.json({
     schema: 'varuna.tchp.v1', units: 'kJ/cm²',
-    time: timeOfStep(t).toISOString(),
+    time: stepISO(t, sf.year),
+    ...(sf.year ? { year: sf.year } : {}),
     lon: lons, lat: lats, values,
     note: 'no land mask in the Worker — mask against bathymetry client-side',
-    provenance: 'computed as ρcp∫(T−26)dz over 0–300 m from REAL WOA23 temperature'
+    provenance: sf.year
+      ? `computed as ρcp∫(T−26)dz over 0–300 m from REAL NCEP GODAS ${sf.year} temperature`
+      : 'computed as ρcp∫(T−26)dz over 0–300 m from REAL WOA23 temperature'
   })
 })
 

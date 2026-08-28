@@ -1,0 +1,19 @@
+{
+ "schema": "varuna.years.v1",
+ "generated": "2026-08-28T11:16:17Z",
+ "note": "per-year packs: GODAS T/S/u/v + ESA OC-CCI chl + archived observations. O2 stays WOA23 climatology (no per-year product). The base pack (../) is the live/current view.",
+ "years": [
+  {
+   "year": 2019,
+   "monthsReal": 12,
+   "fields": [
+    "sal",
+    "temp",
+    "u",
+    "v",
+    "chl"
+   ],
+   "bytes": 4633806
+  }
+ ]
+}

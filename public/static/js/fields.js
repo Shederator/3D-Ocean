@@ -101,6 +101,31 @@ export const Fields = {
     this.uniformSets.push(u);
   },
 
+  /**
+   * TIME MACHINE hook — REAL.* just swapped to a different year's decoded
+   * atlases; the GPU copies are stale. Dispose them, rebuild from REAL, and
+   * rebind every registered uniform set (slice, volume stack, section).
+   * The LUT textures are year-independent (chl depth structure) and are kept.
+   */
+  rebuildDataTextures() {
+    const old = [this.atlasTex.temp, this.atlasTex.sal, this.atlasTex.speed,
+                 this.atlasTex.oxy, this.chlSurfTex];
+    const keepLut1 = this.lut1Tex, keepLut2 = this.lut2Tex;
+    this.buildDataTextures();
+    this.lut1Tex.dispose(); this.lut2Tex.dispose();       // rebuilt copies unneeded
+    this.lut1Tex = keepLut1; this.lut2Tex = keepLut2;
+    const varTex = this.atlasTex[this.state?.varId] || this.atlasTex.temp;
+    for (const u of this.uniformSets) {
+      u.uAtlas.value = varTex;
+      u.uChlSurf.value = this.chlSurfTex;
+      u.uLut1.value = this.lut1Tex;
+      u.uLut2.value = this.lut2Tex;
+      u.uChlGeo1.value.copy(this.chlGeo1);
+      u.uChlGeo2.value.copy(this.chlGeo2);
+    }
+    for (const t of old) if (t) t.dispose();
+  },
+
   // ------------------------------------------------------------ depth slice
   buildSlice() {
     const geo = new THREE.PlaneGeometry(W, H, 2, 2);

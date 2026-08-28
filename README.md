@@ -34,6 +34,15 @@
 | Analysis extras | Interactive colorbar editing, domain statistics, float/region search |
 | Guidance | 12-step guided tour (incl. analysis & hazards), compass, place labels with distance fade |
 
+## Time Machine (per-year archive)
+- **Year selector** in the bottom dock — switch the whole platform to any archived year (2019 onward as packs are staged).
+- Every archive year is **genuine per-year data**: NCEP GODAS reanalysis (T/S/u/v, PSL THREDDS), ESA OC-CCI v6.0 chlorophyll (OceanWatch ERDDAP), and that year's real Argo/glider/RAMA/CTD fleet (Ifremer/IOOS/OSMC/CCHDO). O₂ honestly stays WOA23 climatology — no per-year gridded product exists.
+- Year switching propagates to **everything**: GPU field textures, 73-pentad playback, instrument drift/profiles, hazard console (field caches invalidated, that season's IBTrACS storms emphasised), advisories, analytics, share links (`#y=2021`), and the REST API (`year=` param).
+- Telegram alerts stay **pinned to the live current year** — archive views never send.
+- Decoded year packs are cached in memory (revisit = instant); packs are ~4.6 MB int8+gzip each.
+- Pipeline: `python3 tools/build_year_data.py 2019-2026 all` (anti-fake guard refuses to pack a constant/broken fetch; partial years record `monthsReal`).
+- API: `GET /api/years`, plus `year=` on `/api/point`, `/api/section`, `/api/area-stats`, `/api/timeseries`, `/api/hazards/tchp`.
+
 ## URLs
 - **Local dev**: http://localhost:3000 (PM2 → `wrangler pages dev dist`)
 - **Public sandbox URL**: obtained via GetServiceUrl (1-hour sandbox lifetime)

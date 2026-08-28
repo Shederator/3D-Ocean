@@ -23,7 +23,7 @@ import csv, json, sys, os
 SRC = sys.argv[1] if len(sys.argv) > 1 else '/tmp/ibtracs_ni.csv'
 OUT_DIR = os.path.join(os.path.dirname(__file__), '..', 'public', 'static', 'data', 'samples')
 
-TRACK_SEASONS = set(range(2019, 2025))     # 2019..2024
+TRACK_SEASONS = set(range(2019, 2027))     # 2019..2026
 GENESIS_YEARS = (1995, 2024)               # inclusive
 
 def wind_of(row):
