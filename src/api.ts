@@ -595,9 +595,12 @@ const telegramStatus = async (c: any) => {
 api.get('/telegram/status', telegramStatus)
 api.post('/telegram/status', telegramStatus)
 
-// POST /api/telegram/notify { text, dedupe_key, known_chat_ids?: number[] }
+// POST /api/telegram/notify { text, dedupe_key, known_chat_ids?: number[], force?: boolean }
 // D1 enforces one delivery per (dedupe_key, chat_id), across browser tabs and
 // Worker isolates. Client localStorage remains only a UI/cache optimization.
+// force: true (operator-initiated "Send now") bypasses the dedup check and
+// delivers to every chat unconditionally — the exactly-once guard exists to
+// stop automated repeats, not deliberate manual sends.
 api.post('/telegram/notify', async (c) => {
   const token = tgToken(c)
   if (!token) return c.json({ ok: false, error: 'telegram not configured (set TELEGRAM_BOT_TOKEN)' }, 503)
@@ -609,6 +612,7 @@ api.post('/telegram/notify', async (c) => {
   const dedupeKey = String(body?.dedupe_key || '').trim()
   if (!dedupeKey) return bad(c, 'dedupe_key required')
   if (dedupeKey.length > 160) return bad(c, 'dedupe_key too long (max 160 chars)')
+  const force = body?.force === true
   const db = tgDB(c)
   try {
     const discovered = await tgDiscoverChats(token, '', db)
@@ -624,16 +628,19 @@ api.post('/telegram/notify', async (c) => {
       })
     }
     const results = await Promise.all(ids.map(async id => {
-      if (!await claimTelegramDelivery(db, dedupeKey, id))
+      // force = manual send: still record the claim (so a later auto-send of
+      // the same bulletin is treated as already delivered) but never skip.
+      const claimed = await claimTelegramDelivery(db, dedupeKey, id)
+      if (!claimed && !force)
         return { id, ok: true, duplicate: true, error: null }
       try {
         const r = await telegramAPI(token, 'sendMessage', {
           chat_id: id, text, parse_mode: 'HTML', disable_web_page_preview: true
         })
-        if (!r.ok) await releaseTelegramDelivery(db, dedupeKey, id)
+        if (!r.ok && claimed) await releaseTelegramDelivery(db, dedupeKey, id)
         return { id, ok: !!r.ok, duplicate: false, error: r.ok ? null : r.description }
       } catch (e: any) {
-        await releaseTelegramDelivery(db, dedupeKey, id)
+        if (claimed) await releaseTelegramDelivery(db, dedupeKey, id)
         return { id, ok: false, duplicate: false, error: String(e?.message || e) }
       }
     }))
@@ -643,6 +650,7 @@ api.post('/telegram/notify', async (c) => {
       ok: sentTo.length > 0 || duplicateTo.length > 0,
       sent: sentTo.length,
       duplicates_skipped: duplicateTo.length,
+      forced: force || undefined,
       chats: sentTo,
       failed: results.filter(r => !r.ok)
     })

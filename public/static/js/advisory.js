@@ -349,7 +349,7 @@ ${block(fishL)}
     this._send(b.text, [b.key], { silent: true, label: 'live alert' });
   },
 
-  async _send(text, keys, { silent = false, label = 'bulletin' } = {}) {
+  async _send(text, keys, { silent = false, label = 'bulletin', force = false } = {}) {
     this._lastSendAt = Date.now();
     let res;
     try {
@@ -358,7 +358,8 @@ ${block(fishL)}
         body: JSON.stringify({
           text,
           dedupe_key: keys[0],
-          known_chat_ids: this._knownChats
+          known_chat_ids: this._knownChats,
+          force                     // manual sends bypass the exactly-once guard
         })
       });
       res = await r.json();
@@ -512,7 +513,9 @@ ${block(fishL)}
         return;
       }
       const b = this.buildBulletin(TIME.nowIndex);
-      await this._send(b.text, [b.key], { silent: false, label: 'manual live bulletin' });
+      // Operator clicked the button — always deliver, even if this bulletin
+      // was already auto-sent today. Dedup only protects automated repeats.
+      await this._send(b.text, [b.key], { silent: false, label: 'manual live bulletin', force: true });
       btn.disabled = false;
       btn.innerHTML = '<i class="fa-solid fa-paper-plane"></i> Send now';
       this.renderPanel(true);
