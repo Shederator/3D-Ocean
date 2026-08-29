@@ -97,7 +97,7 @@ function liftForContrast(css, target = 7.5, casingLum = 0.006) {
 export const Scene = {
   renderer: null, scene: null, camera: null, controls: null,
   terrainMat: null, waterMat: null, skirtMat: null, bathyTex: null,
-  ve: 12, landScale: 1.5,
+  ve: 2, landScale: 1.5,
   clock: new THREE.Clock(),
   dispGrid: null,
 

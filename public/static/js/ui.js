@@ -150,8 +150,8 @@ export function buildUI(state, actions) {
           <input type="range" id="op-slider" min="0" max="100" value="85" aria-label="Field opacity" />
         </div>
         <div class="ctl-row">
-          <div class="ctl-head"><span class="ctl-label">Vertical exaggeration</span><span class="ctl-val" id="ve-val">12×</span></div>
-          <input type="range" id="ve-slider" min="2" max="40" value="12" aria-label="Vertical exaggeration" />
+          <div class="ctl-head"><span class="ctl-label">Vertical exaggeration</span><span class="ctl-val" id="ve-val">2×</span></div>
+          <input type="range" id="ve-slider" min="2" max="40" value="2" aria-label="Vertical exaggeration" />
         </div>
       </section>
 
