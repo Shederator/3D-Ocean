@@ -52,4 +52,10 @@ const page = `<!DOCTYPE html>
 app.get('/app', (c) => c.html(page))
 app.get('/app/', (c) => c.html(page))
 
+// LOCAL DEV ONLY (vite / wrangler pages dev): the dev servers route "/"
+// through this worker, but the landing page is a static file. Redirect to
+// it so localhost works. In production _routes.json keeps "/" off the
+// worker entirely (CDN serves public/index.html), so this never runs there.
+app.get('/', (c) => c.redirect('/index.html', 302))
+
 export default app
